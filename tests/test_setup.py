@@ -354,6 +354,10 @@ class TestSetupBrain(unittest.TestCase):
             self.assertIn("Minimal-Brain Orchestrator (`eco`)", g_eco)
             self.assertIn("Pure Orchestrator (Brain ONLY)", g_eco)
             self.assertIn(
+                "**Avoid Serial Chaining**: bundle investigation and deliverable generation into one worker pass",
+                g_eco,
+            )
+            self.assertIn(
                 "Minimal-Brain Orchestrator (`eco`)",
                 (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),
             )

@@ -533,7 +533,9 @@ def handle_pre_invocation(
                             "systemMessage": (
                                 f"[Ligong Post-Task Reminder · {profile}] You invoked `ligong` earlier in this turn, "
                                 "then started new direct local edits/exploration on Brain. Delegate substantial follow-up "
-                                "coding or long-form doc updates via `ligong run` as well, and remember to include the "
+                                "coding or heavy long-form doc drafting from raw sources via `ligong run` as well (once "
+                                "required facts/metrics are already in Brain, write the final synthesis directly instead "
+                                "of cold-starting a second worker), and remember to include the "
                                 "`---` + `LIGONG` attribution footer badge (with verbatim `offload_hint` & `[trace](file://...)`) when wrapping up."
                             )
                         }
@@ -592,7 +594,8 @@ def handle_pre_invocation(
                 phase0_msg = (
                     "[Ligong Phase-0 Gate · eco] Pure-Orchestrator mode: keep Brain focused on decisions, specs, "
                     "`git diff`/summary review, and interactive/host-only external ops; even after running external SSH/browser steps, "
-                    "hand off local repo discovery, coding/tests, and long-form doc updates via `ligong run` / `ligong batch`."
+                    "hand off local repo discovery, coding/tests, and heavy long-form doc drafting from raw sources via `ligong run` / `ligong batch` "
+                    "(once required facts/metrics are already in Brain, write the final synthesis directly instead of cold-starting a second worker)."
                 )
             else:
                 phase0_msg = (
