@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 from ligong.cli import build_parser
+from ligong.config import parse_semver, qoder_version_warning
 from ligong.server import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
@@ -90,8 +91,13 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertIn("sess-123", cmd)
         self.assertEqual(cmd[-2:], ["--", "Add unit tests"])
 
-        ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
-        self.assertIn("--no-session-persistence", ro_cmd)
+        with mock.patch("ligong.config._qoder_supports_no_session_persistence", return_value=True):
+            ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
+            self.assertIn("--no-session-persistence", ro_cmd)
+
+        with mock.patch("ligong.config._qoder_supports_no_session_persistence", return_value=False):
+            ro_cmd_legacy = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
+            self.assertNotIn("--no-session-persistence", ro_cmd_legacy)
 
         auto_cmd = _build_qoder_command(
             "Quick fix",
@@ -101,6 +107,19 @@ class TestQoderMcpServer(unittest.TestCase):
         )
         self.assertIn("Auto", auto_cmd)
         self.assertNotIn("--reasoning-effort", auto_cmd)
+
+    def test_qoder_version_warning(self) -> None:
+        self.assertEqual(parse_semver("1.0.34"), (1, 0, 34))
+        self.assertEqual(parse_semver("qodercli 1.0.47-beta"), (1, 0, 47))
+        self.assertIsNone(parse_semver(None))
+        warn = qoder_version_warning("1.0.34")
+        self.assertIsNotNone(warn)
+        assert warn is not None
+        self.assertIn("1.0.34", warn)
+        self.assertIn("1.0.47", warn)
+        self.assertIsNone(qoder_version_warning("1.0.47"))
+        self.assertIsNone(qoder_version_warning("1.1.0"))
+        self.assertIsNone(qoder_version_warning(None))
 
     def test_build_qoder_command_invalid_permission_mode(self) -> None:
         with self.assertRaises(ValueError):

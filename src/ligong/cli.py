@@ -28,12 +28,14 @@ from .config import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_NO_EDIT_SPIN_TURNS,
     DEFAULT_REASONING_EFFORT_FALLBACK,
+    RECOMMENDED_QODER_VERSION,
     _resolve_idle_timeout,
     _resolve_max_runtime,
     _resolve_max_turns,
     _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
+    qoder_version_warning,
     trace_enabled,
 )
 from .git_ops import merge_worktree_branch, remove_worktree, run_simple_cmd
@@ -840,6 +842,9 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
     primary_err = q_err.strip() if default_backend == "qoder" and q_rc != 0 else (
         c_err.strip() if default_backend == "codex" and c_rc != 0 else ""
     )
+    qoder_ver = q_out.strip() or None
+    qoder_warning = qoder_version_warning(qoder_ver) if q_rc == 0 else None
+    warnings = [w for w in (qoder_warning,) if w]
     errors = [e for e in (primary_err, g_err.strip() if g_rc != 0 else "") if e]
     ok = primary_ok and g_rc == 0
     _print_json(
@@ -850,9 +855,11 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
                 "qoder": {
                     "ok": q_rc == 0,
                     "bin": qbin,
-                    "version": q_out.strip() or None,
+                    "version": qoder_ver,
+                    "recommended_min_version": ".".join(str(x) for x in RECOMMENDED_QODER_VERSION),
                     "default_model": qoder_impl.resolve_model(None),
                     "default_reasoning_effort": qoder_impl.resolve_reasoning_effort(None),
+                    "warning": qoder_warning,
                     "error": q_err.strip() if q_rc != 0 else None,
                 },
                 "codex": {
@@ -865,7 +872,7 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
                 },
             },
             "qodercli_bin": qbin,
-            "qodercli_version": q_out.strip() or None,
+            "qodercli_version": qoder_ver,
             "git_bin": git_bin,
             "git_version": g_out.strip() or None,
             "bwrap_bin": bwrap_bin,
@@ -879,6 +886,7 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
             "default_no_edit_turns": _resolve_no_edit_turns(None),
             "auto_delegation_mode": get_global_mode()["mode"],
             "delegation_profile": get_global_mode()["effective_profile"],
+            "warnings": warnings,
             "error": "; ".join(errors) or None,
         }
     )
