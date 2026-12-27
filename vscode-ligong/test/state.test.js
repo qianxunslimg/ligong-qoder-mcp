@@ -360,12 +360,17 @@ test("task summary and prompt_preview metadata with legacy progress.md fallback"
 
     const snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 100 });
     const summed = snap.recentJobs.find((j) => j.taskId === "q-sum-a");
+    assert.equal(summed.taskId, "q-sum-a");
     assert.equal(summed.summary, "修复登录超时");
+    assert.equal(summed.displayTitle, "修复登录超时");
     assert.match(summed.summaryDetail, /修复登录超时/);
+    assert.match(summed.summaryDetail, /ID: q-sum-a/);
     assert.match(summed.summaryDetail, /Fix login timeout in src\/auth\.py/);
 
     const legacy = snap.recentJobs.find((j) => j.taskId === "q-legacy-b");
-    assert.equal(legacy.summary, "重构 任务队列 UI 并修复滚动抖动");
+    assert.equal(legacy.summary, "");
+    assert.equal(legacy.displayTitle, "legacy");
+    assert.match(legacy.summaryDetail, /ID: q-legacy-b/);
     assert.match(legacy.summaryDetail, /任务队列 UI/);
     assert.doesNotMatch(legacy.summaryDetail, /Live Progress/);
 
@@ -394,7 +399,8 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.doesNotMatch(html, /watchLatestBtn|toggleStreamBtn/);
   assert.match(html, /inline-stream/);
   assert.match(html, /data-inline-stream/);
-  assert.match(html, /task-summary/);
+  assert.doesNotMatch(html, /task-summary/);
+  assert.match(html, /j\.displayTitle \|\| j\.label/);
   assert.match(html, /statsDrawer/);
   assert.doesNotMatch(html, /modelSelect/);
   assert.doesNotMatch(html, /赛博鲁班|不朽力神|枸杞|摸鱼|小剧场/);

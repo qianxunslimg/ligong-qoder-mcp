@@ -305,13 +305,8 @@ function buildStudioHtml(nonce) {
   .active-card.watching { border-color: var(--sky); }
   .active-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .active-id { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; font-weight: 600; font-size: 11.5px; }
-  .active-id span.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 45%; }
+  .active-id span.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
   .active-id .tag { flex-shrink: 0; }
-  .task-summary {
-    color: var(--muted); font-weight: 400; font-size: 10.5px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    flex: 1; min-width: 0;
-  }
   .active-step {
     font-family: var(--mono); font-size: 10.5px; color: var(--muted);
     padding: 3px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.16);
@@ -404,7 +399,7 @@ function buildStudioHtml(nonce) {
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .row-title .tag { flex-shrink: 0; }
-  .row-title .mono { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+  .row-title .mono { flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .row-sub {
     font-size: 10.5px; color: var(--muted); margin-top: 1px; padding-left: 12px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -643,11 +638,6 @@ function buildStudioHtml(nonce) {
     if (j && j.summaryDetail) parts.push(j.summaryDetail);
     if (j && j.error && j.status !== 'completed') parts.push(j.error);
     return parts.join('\\n');
-  }
-
-  function summarySpan(j) {
-    if (!j || !j.summary) return '';
-    return '<span class="task-summary">' + esc(j.summary) + '</span>';
   }
 
   function stopButtonHtml(taskId) {
@@ -909,7 +899,7 @@ function buildStudioHtml(nonce) {
     const activeSig = JSON.stringify({
       items: active.map(function (job) {
         return [
-          job.taskId, job.label, job.model, job.readOnly, job.turns,
+          job.taskId, job.label, job.displayTitle, job.model, job.readOnly, job.turns,
           job.lastActivity, job.summary, job.status,
           busyJobOps.has('stop:' + job.taskId) ? 1 : 0,
           pendingConfirms.has('stop:' + job.taskId) ? 1 : 0,
@@ -941,8 +931,7 @@ function buildStudioHtml(nonce) {
         + '<div class="active-top">'
         + '<div class="active-id">'
         + '<span class="status-dot pulse"></span>'
-        + '<span class="name mono">' + esc(job.label) + '</span>'
-        + summarySpan(job)
+        + '<span class="name' + (job.summary ? '' : ' mono') + '">' + esc(job.displayTitle || job.label) + '</span>'
         + '<span class="tag">' + modeTag + '</span>'
         + '<span class="tag">' + esc(job.model) + '</span>'
         + '</div>'
@@ -1071,7 +1060,7 @@ function buildStudioHtml(nonce) {
     const recSig = JSON.stringify({
       items: recent.map(function (j) {
         return [
-          j.taskId, j.label, j.status, j.model, j.turns, j.durationSeconds,
+          j.taskId, j.label, j.displayTitle, j.status, j.model, j.turns, j.durationSeconds,
           j.error, j.offloadHint, j.summary, j.summaryDetail, j.progressFile,
         ];
       }),
@@ -1095,8 +1084,7 @@ function buildStudioHtml(nonce) {
         + '<div class="row-main" data-stream-row="' + esc(j.taskId) + '" title="' + esc(tip) + '">'
         + '<div class="row-title">'
         + '<span class="status-dot ' + dotCls + '"></span>'
-        + '<span class="mono">' + esc(j.label) + '</span>'
-        + summarySpan(j)
+        + '<span' + (j.summary ? '' : ' class="mono"') + '>' + esc(j.displayTitle || j.label) + '</span>'
         + '<span class="tag">' + esc(j.model) + '</span>'
         + '</div>'
         + '<div class="row-sub">' + j.turns + ' 步 · ' + fmtDur(j.durationSeconds) + esc(hint) + '</div>'

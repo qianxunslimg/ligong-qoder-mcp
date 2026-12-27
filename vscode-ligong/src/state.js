@@ -761,22 +761,28 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
   const usage = (result && result.usage) || {};
   const progressFile = (meta && meta.progress_file) || src.progress_file || path.join(jobDir, "progress.md");
 
-  const rawSummary = typeof (meta && meta.summary) === "string" ? meta.summary.trim() : "";
+  const metaSummary = typeof (meta && meta.summary) === "string" ? meta.summary.trim() : "";
+  const resultSummary = typeof (result && result.summary) === "string" ? result.summary.trim() : "";
+  const rawSummary = metaSummary || resultSummary;
   let promptPreview = typeof (meta && meta.prompt_preview) === "string"
     ? meta.prompt_preview.trim()
     : "";
-  if (!rawSummary && !promptPreview) {
+  if (!promptPreview) {
     promptPreview = readPromptFallback(progressFile);
   }
-  const summary = deriveTaskSummary(rawSummary, promptPreview);
+  const summary = rawSummary;
+  const label = (meta && meta.label) || src.label || taskId;
+  const displayTitle = rawSummary || label;
   const detailParts = [];
   if (rawSummary) detailParts.push(rawSummary);
+  if (displayTitle !== taskId) detailParts.push(`ID: ${taskId}`);
   if (promptPreview && promptPreview !== rawSummary) detailParts.push(promptPreview);
   const summaryDetail = detailParts.join("\n");
 
   return {
     taskId,
-    label: (meta && meta.label) || src.label || taskId,
+    label,
+    displayTitle,
     status,
     backend: src.backend || (meta && meta.backend) || "qoder",
     model: src.model || (meta && meta.model) || "Auto",
