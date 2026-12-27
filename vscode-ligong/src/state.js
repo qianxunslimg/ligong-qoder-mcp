@@ -655,6 +655,7 @@ function readSnapshot(opts = {}) {
 
   const streamTargetId = opts.streamTaskId
     || (activeJobs[0] && activeJobs[0].taskId)
+    || (recentJobs[0] && recentJobs[0].taskId)
     || null;
   const liveStream = streamTargetId
     ? readJobLiveEvents(runsDir, streamTargetId, opts.maxStreamEvents || 70)
@@ -678,6 +679,49 @@ function readSnapshot(opts = {}) {
     daily7: ledger.daily7,
     paths: { stateFile, runsDir, statsFile, modelsCacheFile },
   };
+}
+
+function readPromptFallback(progressFile) {
+  if (!progressFile) return "";
+  try {
+    if (!fs.existsSync(progressFile)) return "";
+    const fd = fs.openSync(progressFile, "r");
+    try {
+      const buf = Buffer.alloc(1536);
+      const bytesRead = fs.readSync(fd, buf, 0, 1536, 0);
+      let text = buf.slice(0, bytesRead).toString("utf8");
+      const marker = "## Prompt\n\n";
+      const start = text.indexOf(marker);
+      if (start === -1) return "";
+      text = text.slice(start + marker.length);
+      const endIdx = text.indexOf("## Live Progress");
+      if (endIdx !== -1) text = text.slice(0, endIdx);
+      return text.trim().slice(0, 360).trim();
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+function deriveTaskSummary(rawSummary, promptPreview) {
+  const raw = String(rawSummary || "").replace(/\s+/g, " ").trim();
+  if (raw) return raw;
+  const preview = String(promptPreview || "");
+  for (const line of preview.split(/\r?\n/)) {
+    const cleaned = line
+      .trim()
+      .replace(/^(?:[-*+]\s+|\d+\.\s+|>\s*)+/, "")
+      .replace(/^[#*`_\-\s]+/, "")
+      .replace(/`/g, "")
+      .replace(/\*\*/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    return cleaned.length > 60 ? `${cleaned.slice(0, 59).trimEnd()}…` : cleaned;
+  }
+  return "";
 }
 
 function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
@@ -715,6 +759,20 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
   const branch = (meta && meta.branch) || src.branch || null;
   const worktreeExists = Boolean(worktreePath && fs.existsSync(worktreePath));
   const usage = (result && result.usage) || {};
+  const progressFile = (meta && meta.progress_file) || src.progress_file || path.join(jobDir, "progress.md");
+
+  const rawSummary = typeof (meta && meta.summary) === "string" ? meta.summary.trim() : "";
+  let promptPreview = typeof (meta && meta.prompt_preview) === "string"
+    ? meta.prompt_preview.trim()
+    : "";
+  if (!rawSummary && !promptPreview) {
+    promptPreview = readPromptFallback(progressFile);
+  }
+  const summary = deriveTaskSummary(rawSummary, promptPreview);
+  const detailParts = [];
+  if (rawSummary) detailParts.push(rawSummary);
+  if (promptPreview && promptPreview !== rawSummary) detailParts.push(promptPreview);
+  const summaryDetail = detailParts.join("\n");
 
   return {
     taskId,
@@ -722,6 +780,8 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
     status,
     backend: src.backend || (meta && meta.backend) || "qoder",
     model: src.model || (meta && meta.model) || "Auto",
+    summary,
+    summaryDetail,
     turns: Number(src.turns_completed || (meta && meta.turns_completed) || 0),
     durationSeconds,
     durationCoarse: formatDurationCoarse(durationSeconds),
@@ -729,7 +789,7 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
     rawActivity: (meta && meta.last_activity) || src.last_activity || "",
     readOnly: Boolean((meta && meta.read_only) || src.read_only),
     detached: Boolean(meta && meta.detached),
-    progressFile: (meta && meta.progress_file) || src.progress_file || path.join(jobDir, "progress.md"),
+    progressFile,
     resultFile: path.join(jobDir, "result.json"),
     repoDir,
     worktreePath,
@@ -799,6 +859,8 @@ module.exports = {
   QODER_MODEL_PRESETS,
   cleanActivity,
   computeTooltipSignature,
+  deriveTaskSummary,
+  readPromptFallback,
   formatDurationCoarse,
   formatDurationShort,
   formatStatusBarPresentation,

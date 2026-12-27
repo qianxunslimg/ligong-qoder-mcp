@@ -292,6 +292,7 @@ function buildStudioHtml(nonce) {
   }
 
   .active-list { display: flex; flex-direction: column; gap: 7px; }
+  .active-wrap { display: flex; flex-direction: column; gap: 5px; }
   .active-card {
     cursor: pointer;
     padding: 8px 10px; border-radius: 7px;
@@ -303,8 +304,14 @@ function buildStudioHtml(nonce) {
   .active-card:hover { border-color: rgba(16, 185, 129, 0.6); }
   .active-card.watching { border-color: var(--sky); }
   .active-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .active-id { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; font-size: 11.5px; }
-  .active-id span.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .active-id { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; font-weight: 600; font-size: 11.5px; }
+  .active-id span.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 45%; }
+  .active-id .tag { flex-shrink: 0; }
+  .task-summary {
+    color: var(--muted); font-weight: 400; font-size: 10.5px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0;
+  }
   .active-step {
     font-family: var(--mono); font-size: 10.5px; color: var(--muted);
     padding: 3px 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.16);
@@ -312,9 +319,16 @@ function buildStudioHtml(nonce) {
   }
   .active-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 
-  /* Live Event Stream Drawer */
+  /* Live Event Stream Drawer (inline beneath the selected row/card) */
   .drawer {
     margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .inline-stream {
+    padding: 8px 9px; border-radius: 7px;
+    background: rgba(0, 0, 0, 0.12);
+    border: 1px solid var(--border);
+    border-left: 2px solid var(--sky);
     display: flex; flex-direction: column; gap: 7px;
   }
   .drawer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
@@ -375,11 +389,13 @@ function buildStudioHtml(nonce) {
 
   /* 4. Compact Lists (Worktrees & Recent Runs) */
   .list { display: flex; flex-direction: column; gap: 5px; }
+  .row-wrap { display: flex; flex-direction: column; gap: 5px; }
   .row-item {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 6px 8px; border-radius: 6px;
     background: var(--surface-subtle); border: 1px solid var(--border);
   }
+  .row-item.watching { border-color: var(--sky); }
   .row-main { min-width: 0; flex: 1; cursor: pointer; }
   .row-main:hover .row-title { color: var(--sky); }
   .row-title {
@@ -387,6 +403,8 @@ function buildStudioHtml(nonce) {
     font-size: 11.5px; font-weight: 500;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .row-title .tag { flex-shrink: 0; }
+  .row-title .mono { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
   .row-sub {
     font-size: 10.5px; color: var(--muted); margin-top: 1px; padding-left: 12px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -440,30 +458,13 @@ function buildStudioHtml(nonce) {
       <div class="policy-desc" id="policyDesc">主模型负责方案、小改与验收，重开发与审计交 Ligong</div>
     </div>
 
-    <!-- 2. Active Worker Queue + Inline Stream Drawer -->
+    <!-- 2. Active Worker Queue (inline stream accordion renders under the clicked card) -->
     <div class="panel">
       <div class="sec-head">
         <span class="sec-title">运行队列</span>
         <span class="sec-meta" id="queueMeta">空闲</span>
       </div>
       <div id="activeContainer"></div>
-
-      <div class="drawer hidden" id="liveDrawer">
-        <div class="drawer-bar">
-          <select class="select-ctrl" id="streamTaskSelect" style="max-width:205px;padding:3px 6px;font-size:11px"></select>
-          <div class="seg" id="streamFilterGroup">
-            <button class="seg-btn active" data-filter="all">全部</button>
-            <button class="seg-btn" data-filter="thought">思考</button>
-            <button class="seg-btn" data-filter="tool">工具</button>
-          </div>
-          <div class="btn-pair">
-            <button class="ghost-btn danger hidden" id="stopStreamTaskBtn" title="协作停机并保留已写代码">停止</button>
-            <button class="ghost-btn" id="openStreamTraceBtn" title="在编辑器打开 progress.md">Trace</button>
-            <button class="ghost-btn" id="closeStreamBtn" title="关闭事件流">收起</button>
-          </div>
-        </div>
-        <div class="stream-feed" id="streamFeed"></div>
-      </div>
     </div>
 
     <!-- 3. Pending Worktrees -->
@@ -515,7 +516,6 @@ function buildStudioHtml(nonce) {
     <div class="panel">
       <div class="sec-head">
         <span class="sec-title">最近记录</span>
-        <button class="ghost-btn" id="watchLatestBtn">事件流</button>
       </div>
       <div class="list" id="recentList"></div>
     </div>
@@ -525,8 +525,9 @@ function buildStudioHtml(nonce) {
   const vscode = acquireVsCodeApi();
   let currentSnap = null;
   let lastCatalogSig = '';
-  let lastStreamSelectSig = '';
-  let lastStreamRenderSig = '';
+  let lastActiveListSig = '';
+  let lastRecentListSig = '';
+  const feedScrollMemo = {};
   let streamOpen = false;
   let selectedStreamTaskId = '';
   let streamFilter = 'all';
@@ -602,7 +603,7 @@ function buildStudioHtml(nonce) {
     if (currentSnap) {
       currentSnap.enabled = !currentSnap.enabled;
       currentSnap.effectiveProfile = currentSnap.enabled ? (currentSnap.profile || 'balanced') : 'off';
-      renderHeaderAndQueue(currentSnap);
+      renderJobViews(currentSnap);
     }
     vscode.postMessage({ type: 'toggleMode' });
   });
@@ -615,7 +616,7 @@ function buildStudioHtml(nonce) {
       currentSnap.enabled = true;
       currentSnap.profile = target;
       currentSnap.effectiveProfile = target;
-      renderHeaderAndQueue(currentSnap);
+      renderJobViews(currentSnap);
     }
     vscode.postMessage({ type: 'setProfile', profile: target });
   });
@@ -637,56 +638,166 @@ function buildStudioHtml(nonce) {
     if (currentSnap) renderStatsBreakdown(currentSnap);
   });
 
-  function openStreamFor(taskId) {
-    streamOpen = true;
-    if (taskId) selectedStreamTaskId = taskId;
-    document.getElementById('liveDrawer').classList.remove('hidden');
-    vscode.postMessage({ type: 'selectStreamTask', taskId: selectedStreamTaskId });
-    if (currentSnap) renderHeaderAndQueue(currentSnap);
+  function jobHoverTitle(j) {
+    const parts = [];
+    if (j && j.summaryDetail) parts.push(j.summaryDetail);
+    if (j && j.error && j.status !== 'completed') parts.push(j.error);
+    return parts.join('\\n');
   }
 
-  document.getElementById('watchLatestBtn').addEventListener('click', () => {
-    if (!currentSnap) return;
-    const latest = (currentSnap.activeJobs && currentSnap.activeJobs[0])
-      || (currentSnap.recentJobs && currentSnap.recentJobs[0]);
-    if (!latest) {
-      showToast('暂无任务记录', false);
+  function summarySpan(j) {
+    if (!j || !j.summary) return '';
+    return '<span class="task-summary">' + esc(j.summary) + '</span>';
+  }
+
+  function stopButtonHtml(taskId) {
+    const key = 'stop:' + taskId;
+    const busy = busyJobOps.has(key);
+    const confirm = pendingConfirms.has(key);
+    const label = busy ? '停止中…' : (confirm ? '确认停止?' : '停止');
+    return '<button class="ghost-btn danger' + (confirm ? ' confirm' : '')
+      + '" data-stop-job="' + esc(taskId) + '"' + (busy ? ' disabled' : '') + '>' + label + '</button>';
+  }
+
+  function inlineStreamHtml(job, isRunning) {
+    const tid = esc(job.taskId);
+    function pill(f, label) {
+      return '<button class="seg-btn' + (streamFilter === f ? ' active' : '')
+        + '" data-filter="' + f + '">' + label + '</button>';
+    }
+    return '<div class="inline-stream" data-inline-stream="' + tid + '">'
+      + '<div class="drawer-bar">'
+      + '<div class="seg">' + pill('all', '全部') + pill('thought', '思考') + pill('tool', '工具') + '</div>'
+      + '<div class="btn-pair">'
+      + (isRunning ? stopButtonHtml(job.taskId) : '')
+      + '<button class="ghost-btn" data-open-inline-trace="' + esc(job.progressFile)
+      + '" title="在编辑器打开 progress.md">Trace</button>'
+      + '<button class="ghost-btn" data-close-inline title="关闭事件流">收起</button>'
+      + '</div>'
+      + '</div>'
+      + '<div class="stream-feed" data-stream-feed="' + tid + '"></div>'
+      + '</div>';
+  }
+
+  function captureFeedScroll() {
+    document.querySelectorAll('[data-stream-feed]').forEach(function (feed) {
+      const tid = feed.getAttribute('data-stream-feed');
+      if (!tid) return;
+      feedScrollMemo[tid] = {
+        scrollTop: feed.scrollTop,
+        atBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36,
+      };
+    });
+  }
+
+  function renderJobViews(snap) {
+    renderHeaderAndQueue(snap);
+    renderRecentJobs(snap);
+    renderLiveStream(snap);
+  }
+
+  function toggleStreamFor(taskId) {
+    if (!taskId) return;
+    if (streamOpen && selectedStreamTaskId === taskId) {
+      streamOpen = false;
+    } else {
+      streamOpen = true;
+      selectedStreamTaskId = taskId;
+      vscode.postMessage({ type: 'selectStreamTask', taskId: taskId });
+    }
+    if (currentSnap) renderJobViews(currentSnap);
+  }
+
+  function closeStream() {
+    streamOpen = false;
+    if (currentSnap) renderJobViews(currentSnap);
+  }
+
+  function openStreamFor(taskId) {
+    if (!taskId) return;
+    streamOpen = true;
+    selectedStreamTaskId = taskId;
+    vscode.postMessage({ type: 'selectStreamTask', taskId: selectedStreamTaskId });
+    if (currentSnap) renderJobViews(currentSnap);
+  }
+
+  function triggerTwoClick(btn, key, idleLabel, confirmLabel, busyLabel, runFn) {
+    if (busyJobOps.has(key)) return;
+    if (!pendingConfirms.has(key)) {
+      btn.classList.add('confirm');
+      btn.textContent = confirmLabel;
+      const tid = setTimeout(function () {
+        pendingConfirms.delete(key);
+        btn.classList.remove('confirm');
+        btn.textContent = idleLabel;
+      }, 3000);
+      pendingConfirms.set(key, tid);
       return;
     }
-    openStreamFor(latest.taskId);
-  });
+    clearTimeout(pendingConfirms.get(key));
+    pendingConfirms.delete(key);
+    busyJobOps.add(key);
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    runFn();
+  }
 
-  document.getElementById('closeStreamBtn').addEventListener('click', () => {
-    streamOpen = false;
-    document.getElementById('liveDrawer').classList.add('hidden');
-    if (currentSnap) renderHeaderAndQueue(currentSnap);
-  });
-
-  document.getElementById('streamTaskSelect').addEventListener('change', (e) => {
-    selectedStreamTaskId = e.target.value;
-    lastStreamRenderSig = '';
-    vscode.postMessage({ type: 'selectStreamTask', taskId: selectedStreamTaskId });
-  });
-
-  document.getElementById('streamFilterGroup').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    streamFilter = btn.getAttribute('data-filter');
-    document.querySelectorAll('#streamFilterGroup .seg-btn').forEach((b) =>
-      b.classList.toggle('active', b.getAttribute('data-filter') === streamFilter)
-    );
-    lastStreamRenderSig = '';
-    if (currentSnap) renderLiveStream(currentSnap);
-  });
-
-  document.getElementById('openStreamTraceBtn').addEventListener('click', () => {
-    if (!currentSnap) return;
-    const all = [...(currentSnap.activeJobs || []), ...(currentSnap.recentJobs || [])];
-    const target = all.find((j) => j.taskId === selectedStreamTaskId) || all[0];
-    if (target && target.progressFile) {
-      vscode.postMessage({ type: 'openProgress', filePath: target.progressFile });
+  function handleJobAreaClick(e) {
+    const filterBtn = e.target.closest('[data-filter]');
+    if (filterBtn) {
+      streamFilter = filterBtn.getAttribute('data-filter') || 'all';
+      document.querySelectorAll('.inline-stream [data-filter]').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-filter') === streamFilter);
+      });
+      if (currentSnap) renderLiveStream(currentSnap);
+      return;
     }
-  });
+    const closeBtn = e.target.closest('[data-close-inline]');
+    if (closeBtn) {
+      e.stopPropagation();
+      closeStream();
+      return;
+    }
+    const traceBtn = e.target.closest('[data-open-inline-trace],[data-open-trace]');
+    if (traceBtn) {
+      e.stopPropagation();
+      const path = traceBtn.getAttribute('data-open-inline-trace') || traceBtn.getAttribute('data-open-trace');
+      if (path) vscode.postMessage({ type: 'openProgress', filePath: path });
+      return;
+    }
+    const progressBtn = e.target.closest('[data-progress-btn]');
+    if (progressBtn) {
+      e.stopPropagation();
+      vscode.postMessage({ type: 'openProgress', filePath: progressBtn.getAttribute('data-progress-btn') });
+      return;
+    }
+    const stopBtn = e.target.closest('[data-stop-job]');
+    if (stopBtn) {
+      e.stopPropagation();
+      const tid = stopBtn.getAttribute('data-stop-job');
+      if (!tid) return;
+      triggerTwoClick(stopBtn, 'stop:' + tid, '停止', '确认停止?', '停止中…', function () {
+        vscode.postMessage({ type: 'stopJobDirect', taskId: tid });
+      });
+      return;
+    }
+    const streamBtn = e.target.closest('[data-stream-btn]');
+    if (streamBtn) {
+      e.stopPropagation();
+      toggleStreamFor(streamBtn.getAttribute('data-stream-btn'));
+      return;
+    }
+    const streamRow = e.target.closest('[data-stream-row]');
+    if (streamRow) {
+      e.stopPropagation();
+      toggleStreamFor(streamRow.getAttribute('data-stream-row'));
+      return;
+    }
+    const watchCard = e.target.closest('[data-watch-card]');
+    if (watchCard && !e.target.closest('button') && !e.target.closest('[data-inline-stream]')) {
+      toggleStreamFor(watchCard.getAttribute('data-watch-card'));
+    }
+  }
 
   function bindTwoClickOp(btn, key, idleLabel, confirmLabel, busyLabel, runFn) {
     if (busyJobOps.has(key)) {
@@ -719,29 +830,18 @@ function buildStudioHtml(nonce) {
     });
   }
 
-  const stopStreamBtn = document.getElementById('stopStreamTaskBtn');
-  stopStreamBtn.addEventListener('click', () => {
-    if (!selectedStreamTaskId) return;
-    const key = 'stop:' + selectedStreamTaskId;
-    if (busyJobOps.has(key)) return;
-    if (!pendingConfirms.has(key)) {
-      stopStreamBtn.classList.add('confirm');
-      stopStreamBtn.textContent = '确认停止?';
-      const tid = setTimeout(() => {
-        pendingConfirms.delete(key);
-        stopStreamBtn.classList.remove('confirm');
-        stopStreamBtn.textContent = '停止';
-      }, 3000);
-      pendingConfirms.set(key, tid);
-      return;
-    }
-    clearTimeout(pendingConfirms.get(key));
-    pendingConfirms.delete(key);
-    busyJobOps.add(key);
-    stopStreamBtn.disabled = true;
-    stopStreamBtn.textContent = '停止中…';
-    vscode.postMessage({ type: 'stopJobDirect', taskId: selectedStreamTaskId });
-  });
+  document.getElementById('activeContainer').addEventListener('click', handleJobAreaClick);
+  document.getElementById('recentList').addEventListener('click', handleJobAreaClick);
+  document.addEventListener('scroll', function (e) {
+    const feed = e.target && e.target.closest ? e.target.closest('[data-stream-feed]') : null;
+    if (!feed) return;
+    const tid = feed.getAttribute('data-stream-feed');
+    if (!tid) return;
+    feedScrollMemo[tid] = {
+      scrollTop: feed.scrollTop,
+      atBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36,
+    };
+  }, true);
 
   function renderHeaderAndQueue(snap) {
     const enabled = Boolean(snap.enabled);
@@ -786,178 +886,229 @@ function buildStudioHtml(nonce) {
     const qMeta = document.getElementById('queueMeta');
     const container = document.getElementById('activeContainer');
     const active = snap.activeJobs || [];
+    const nowSec = Date.now() / 1000;
 
     if (active.length === 0) {
       qMeta.className = 'sec-meta';
       qMeta.textContent = '0 运行中';
-      container.innerHTML = \`
-        <div class="idle-bar">
-          <span>当前空闲</span>
-          <span class="mono" style="font-size:11px">\${esc(activeModel)} · \${esc(activeEff)}</span>
-        </div>\`;
+      const idleSig = 'idle|' + activeModel + '|' + activeEff;
+      if (lastActiveListSig !== idleSig) {
+        lastActiveListSig = idleSig;
+        container.innerHTML = '<div class="idle-bar">'
+          + '<span>当前空闲</span>'
+          + '<span class="mono" style="font-size:11px">' + esc(activeModel) + ' · ' + esc(activeEff) + '</span>'
+          + '</div>';
+      }
       return;
     }
 
     qMeta.className = 'sec-meta live';
     qMeta.textContent = active.length + ' 路运行中';
-    const nowSec = Date.now() / 1000;
+    const activeWatching = streamOpen && active.some(function (j) { return j.taskId === selectedStreamTaskId; })
+      ? selectedStreamTaskId : '';
+    const activeSig = JSON.stringify({
+      items: active.map(function (job) {
+        return [
+          job.taskId, job.label, job.model, job.readOnly, job.turns,
+          job.lastActivity, job.summary, job.status,
+          busyJobOps.has('stop:' + job.taskId) ? 1 : 0,
+          pendingConfirms.has('stop:' + job.taskId) ? 1 : 0,
+        ];
+      }),
+      watching: activeWatching,
+    });
+    if (activeSig === lastActiveListSig) {
+      container.querySelectorAll('[data-started]').forEach(function (el, idx) {
+        const job = active[idx];
+        if (!job) return;
+        const liveSec = Math.max(0, nowSec - (job.startedAt || nowSec));
+        el.textContent = job.turns + ' 步 · ' + fmtDur(liveSec);
+      });
+      return;
+    }
+    lastActiveListSig = activeSig;
+    captureFeedScroll();
 
-    container.innerHTML = '<div class="active-list">' + active.map((job) => {
+    container.innerHTML = '<div class="active-list">' + active.map(function (job) {
       const liveSec = Math.max(0, nowSec - (job.startedAt || nowSec));
       const modeTag = job.readOnly ? '只读' : '隔离';
       const isWatching = streamOpen && selectedStreamTaskId === job.taskId;
-      return \`
-        <div class="active-card \${isWatching ? 'watching' : ''}" data-watch-card="\${esc(job.taskId)}">
-          <div class="active-top">
-            <div class="active-id">
-              <span class="status-dot pulse"></span>
-              <span class="name mono">\${esc(job.label)}</span>
-              <span class="tag">\${modeTag}</span>
-              <span class="tag">\${esc(job.model)}</span>
-            </div>
-            <span class="sec-meta" data-started="\${job.startedAt}">\${job.turns} 步 · \${fmtDur(liveSec)}</span>
-          </div>
-          <div class="active-step">\${esc(job.lastActivity)}</div>
-          <div class="active-foot">
-            <span style="font-size:10.5px;color:var(--muted)">点击展开实时事件流</span>
-            <div class="btn-pair">
-              <button class="ghost-btn" data-open-trace="\${esc(job.progressFile)}">Trace</button>
-              <button class="ghost-btn danger" data-stop-job="\${esc(job.taskId)}">停止</button>
-            </div>
-          </div>
-        </div>\`;
+      const tip = jobHoverTitle(job);
+      return '<div class="active-wrap">'
+        + '<div class="active-card' + (isWatching ? ' watching' : '')
+        + '" data-watch-card="' + esc(job.taskId) + '"'
+        + (tip ? ' title="' + esc(tip) + '"' : '') + '>'
+        + '<div class="active-top">'
+        + '<div class="active-id">'
+        + '<span class="status-dot pulse"></span>'
+        + '<span class="name mono">' + esc(job.label) + '</span>'
+        + summarySpan(job)
+        + '<span class="tag">' + modeTag + '</span>'
+        + '<span class="tag">' + esc(job.model) + '</span>'
+        + '</div>'
+        + '<span class="sec-meta" data-started="' + job.startedAt + '">'
+        + job.turns + ' 步 · ' + fmtDur(liveSec) + '</span>'
+        + '</div>'
+        + '<div class="active-step">' + esc(job.lastActivity) + '</div>'
+        + '<div class="active-foot">'
+        + '<span style="font-size:10.5px;color:var(--muted)">点击展开实时事件流</span>'
+        + '<div class="btn-pair">'
+        + '<button class="ghost-btn" data-open-trace="' + esc(job.progressFile) + '">Trace</button>'
+        + stopButtonHtml(job.taskId)
+        + '</div>'
+        + '</div>'
+        + '</div>'
+        + (isWatching ? inlineStreamHtml(job, true) : '')
+        + '</div>';
     }).join('') + '</div>';
-
-    container.querySelectorAll('[data-open-trace]').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        vscode.postMessage({ type: 'openProgress', filePath: b.getAttribute('data-open-trace') });
-      });
-    });
-
-    container.querySelectorAll('[data-stop-job]').forEach((b) => {
-      const taskId = b.getAttribute('data-stop-job');
-      bindTwoClickOp(b, 'stop:' + taskId, '停止', '确认停止?', '停止中…', () => {
-        vscode.postMessage({ type: 'stopJobDirect', taskId });
-      });
-    });
-
-    container.querySelectorAll('[data-watch-card]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        if (e.target.closest('button')) return;
-        const tid = el.getAttribute('data-watch-card');
-        if (streamOpen && selectedStreamTaskId === tid) {
-          streamOpen = false;
-          document.getElementById('liveDrawer').classList.add('hidden');
-          renderHeaderAndQueue(snap);
-        } else {
-          openStreamFor(tid);
-        }
-      });
-    });
   }
 
   function renderLiveStream(snap) {
-    if (!streamOpen) return;
-    const allJobs = [...(snap.activeJobs || []), ...(snap.recentJobs || [])];
-    if (allJobs.length === 0) {
-      document.getElementById('streamFeed').innerHTML =
-        '<div style="color:var(--muted);font-size:11px;padding:6px 2px">暂无事件记录</div>';
-      return;
-    }
-
-    if (!selectedStreamTaskId || !allJobs.some((j) => j.taskId === selectedStreamTaskId)) {
+    if (!streamOpen || !selectedStreamTaskId) return;
+    const allJobs = (snap.activeJobs || []).concat(snap.recentJobs || []);
+    if (allJobs.length === 0) return;
+    const job = allJobs.find(function (j) { return j.taskId === selectedStreamTaskId; });
+    if (!job) {
       selectedStreamTaskId = (snap.liveStream && snap.liveStream.taskId) || allJobs[0].taskId;
       vscode.postMessage({ type: 'selectStreamTask', taskId: selectedStreamTaskId });
+      return;
     }
-
-    const taskSelect = document.getElementById('streamTaskSelect');
-    const selSig = allJobs.map((j) => j.taskId + ':' + j.status).join('|');
-    if (selSig !== lastStreamSelectSig) {
-      lastStreamSelectSig = selSig;
-      taskSelect.innerHTML = allJobs.map((j) => {
-        const tag = j.status === 'running' ? '[运行] ' : '';
-        return \`<option value="\${esc(j.taskId)}">\${esc(tag + j.label + ' · ' + j.model)}</option>\`;
-      }).join('');
-    }
-    if (document.activeElement !== taskSelect) {
-      taskSelect.value = selectedStreamTaskId;
-    }
-
-    const isRunning = (snap.activeJobs || []).some((j) => j.taskId === selectedStreamTaskId);
-    stopStreamBtn.classList.toggle('hidden', !isRunning);
-    if (isRunning && !busyJobOps.has('stop:' + selectedStreamTaskId) && !pendingConfirms.has('stop:' + selectedStreamTaskId)) {
-      stopStreamBtn.disabled = false;
-      stopStreamBtn.classList.remove('confirm');
-      stopStreamBtn.textContent = '停止';
-    }
+    let feed = null;
+    document.querySelectorAll('[data-stream-feed]').forEach(function (el) {
+      if (el.getAttribute('data-stream-feed') === selectedStreamTaskId) feed = el;
+    });
+    if (!feed) return;
 
     const stream = snap.liveStream && snap.liveStream.taskId === selectedStreamTaskId
       ? snap.liveStream
       : null;
     const evs = (stream && stream.events) || [];
-    const filtered = evs.filter((ev) => {
+    const filtered = evs.filter(function (ev) {
       if (streamFilter === 'thought') return Boolean(ev.thinking);
       if (streamFilter === 'tool') return ev.tools && ev.tools.length > 0;
       return true;
     });
-
+    const lastEv = evs.length ? evs[evs.length - 1] : null;
     const renderSig = selectedStreamTaskId + '|' + streamFilter + '|' + evs.length + '|'
-      + (evs.length ? (evs[evs.length - 1].turn + ':' + evs[evs.length - 1].time + ':' + evs[evs.length - 1].kind) : '');
-    if (renderSig === lastStreamRenderSig) return;
-    lastStreamRenderSig = renderSig;
+      + (lastEv ? (lastEv.turn + ':' + lastEv.time + ':' + lastEv.kind) : '');
+    if (feed.dataset.sig === renderSig) return;
 
-    const feed = document.getElementById('streamFeed');
-    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36;
+    const hasLiveDom = Boolean(feed.dataset.sig);
+    const memo = feedScrollMemo[selectedStreamTaskId];
+    const wasAtBottom = hasLiveDom
+      ? (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36)
+      : (memo ? memo.atBottom : true);
+    const savedTop = hasLiveDom ? feed.scrollTop : (memo ? memo.scrollTop : 0);
+    feed.dataset.sig = renderSig;
 
     if (filtered.length === 0) {
       feed.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:6px 2px">等待流式事件写入…</div>';
+    } else {
+      feed.innerHTML = filtered.map(function (ev) {
+        if (ev.kind === 'start') {
+          return '<div class="ev-row">'
+            + '<div class="ev-meta"><span>START</span><span>' + esc(ev.time) + '</span></div>'
+            + '<div class="ev-body mono">' + esc(ev.model || 'default')
+            + ' (' + esc(ev.effort || 'default') + ')</div></div>';
+        }
+        if (ev.kind === 'done') {
+          const st = (ev.status || 'done').toLowerCase();
+          const stCls = st === 'completed' ? '' : (st === 'timeout' ? ' timeout' : ' failed');
+          const errHtml = ev.error
+            ? '<div class="ev-err mono">' + esc(ev.error.length > 260 ? ev.error.slice(0, 259) + '…' : ev.error) + '</div>'
+            : '';
+          return '<div class="ev-row done' + stCls + '">'
+            + '<div class="ev-meta"><span>' + esc((ev.status || 'DONE').toUpperCase()) + '</span><span>'
+            + esc(ev.time) + (ev.elapsedSeconds != null ? ' · ' + fmtDur(ev.elapsedSeconds) : '')
+            + '</span></div>' + errHtml + '</div>';
+        }
+        const hasThought = Boolean(ev.thinking);
+        const hasTools = ev.tools && ev.tools.length > 0;
+        const cls = hasThought ? 'thought' : (hasTools ? 'tool' : '');
+        const stepLabel = ev.turn != null ? ('#' + ev.turn) : esc(ev.kind);
+        let bodyHtml = '';
+        if (hasThought) {
+          bodyHtml = '<div class="ev-body">'
+            + esc(ev.thinking.length > 180 ? ev.thinking.slice(0, 179) + '…' : ev.thinking) + '</div>';
+        } else if (ev.text) {
+          bodyHtml = '<div class="ev-body">'
+            + esc(ev.text.length > 160 ? ev.text.slice(0, 159) + '…' : ev.text) + '</div>';
+        }
+        const toolsHtml = hasTools
+          ? '<div class="tool-chips">' + ev.tools.slice(0, 4).map(function (t) {
+              return '<span class="tool-chip">' + esc(t) + '</span>';
+            }).join('') + '</div>'
+          : '';
+        const fallbackHtml = (!bodyHtml && !toolsHtml && ev.activity)
+          ? '<div class="ev-body mono">' + esc(ev.activity) + '</div>'
+          : '';
+        return '<div class="ev-row ' + cls + '">'
+          + '<div class="ev-meta"><span>' + stepLabel + '</span><span>' + esc(ev.time) + '</span></div>'
+          + bodyHtml + toolsHtml + fallbackHtml + '</div>';
+      }).join('');
+    }
+
+    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
+    else feed.scrollTop = savedTop;
+    feedScrollMemo[selectedStreamTaskId] = {
+      scrollTop: feed.scrollTop,
+      atBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36,
+    };
+  }
+
+  function renderRecentJobs(snap) {
+    const recList = document.getElementById('recentList');
+    const recent = (snap.recentJobs || []).slice(0, 6);
+    if (recent.length === 0) {
+      if (lastRecentListSig !== 'empty') {
+        lastRecentListSig = 'empty';
+        recList.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:4px 2px">暂无记录</div>';
+      }
       return;
     }
+    const recentWatching = streamOpen && recent.some(function (j) { return j.taskId === selectedStreamTaskId; })
+      ? selectedStreamTaskId : '';
+    const recSig = JSON.stringify({
+      items: recent.map(function (j) {
+        return [
+          j.taskId, j.label, j.status, j.model, j.turns, j.durationSeconds,
+          j.error, j.offloadHint, j.summary, j.summaryDetail, j.progressFile,
+        ];
+      }),
+      watching: recentWatching,
+    });
+    if (recSig === lastRecentListSig) return;
+    lastRecentListSig = recSig;
+    captureFeedScroll();
 
-    feed.innerHTML = filtered.map((ev) => {
-      if (ev.kind === 'start') {
-        return \`
-          <div class="ev-row">
-            <div class="ev-meta"><span>START</span><span>\${esc(ev.time)}</span></div>
-            <div class="ev-body mono">\${esc(ev.model || 'default')} (\${esc(ev.effort || 'default')})</div>
-          </div>\`;
-      }
-      if (ev.kind === 'done') {
-        const st = (ev.status || 'done').toLowerCase();
-        const stCls = st === 'completed' ? '' : (st === 'timeout' ? ' timeout' : ' failed');
-        const errHtml = ev.error
-          ? \`<div class="ev-err mono">\${esc(ev.error.length > 260 ? ev.error.slice(0, 259) + '…' : ev.error)}</div>\`
-          : '';
-        return \`
-          <div class="ev-row done\${stCls}">
-            <div class="ev-meta"><span>\${esc((ev.status || 'DONE').toUpperCase())}</span><span>\${esc(ev.time)}\${ev.elapsedSeconds != null ? ' · ' + fmtDur(ev.elapsedSeconds) : ''}</span></div>
-            \${errHtml}
-          </div>\`;
-      }
-      const hasThought = Boolean(ev.thinking);
-      const hasTools = ev.tools && ev.tools.length > 0;
-      const cls = hasThought ? 'thought' : (hasTools ? 'tool' : '');
-      const stepLabel = ev.turn != null ? ('#' + ev.turn) : esc(ev.kind);
-      const thoughtHtml = hasThought
-        ? \`<div class="ev-body">\${esc(ev.thinking.length > 180 ? ev.thinking.slice(0, 179) + '…' : ev.thinking)}</div>\`
-        : (ev.text ? \`<div class="ev-body">\${esc(ev.text.length > 160 ? ev.text.slice(0, 159) + '…' : ev.text)}</div>\` : '');
-      const toolsHtml = hasTools
-        ? \`<div class="tool-chips">\${ev.tools.slice(0, 4).map((t) => \`<span class="tool-chip">\${esc(t)}</span>\`).join('')}</div>\`
+    recList.innerHTML = recent.map(function (j) {
+      const dotCls = j.status === 'completed' ? '' : (j.status === 'timeout' ? 'amber' : 'rose');
+      const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : (j.status === 'failed' ? ' · 失败' : ''));
+      const errSnippet = (j.status !== 'completed' && j.error)
+        ? (' · ' + (j.error.length > 52 ? j.error.slice(0, 51) + '…' : j.error))
         : '';
-      const fallbackHtml = (!thoughtHtml && !toolsHtml && ev.activity)
-        ? \`<div class="ev-body mono">\${esc(ev.activity)}</div>\`
-        : '';
-      return \`
-        <div class="ev-row \${cls}">
-          <div class="ev-meta"><span>\${stepLabel}</span><span>\${esc(ev.time)}</span></div>
-          \${thoughtHtml}\${toolsHtml}\${fallbackHtml}
-        </div>\`;
+      const hint = j.offloadHint ? (' · ' + j.offloadHint) : (errSnippet || statusNote);
+      const tip = jobHoverTitle(j) || '点击展开事件流';
+      const isWatching = streamOpen && selectedStreamTaskId === j.taskId;
+      return '<div class="row-wrap">'
+        + '<div class="row-item' + (isWatching ? ' watching' : '') + '">'
+        + '<div class="row-main" data-stream-row="' + esc(j.taskId) + '" title="' + esc(tip) + '">'
+        + '<div class="row-title">'
+        + '<span class="status-dot ' + dotCls + '"></span>'
+        + '<span class="mono">' + esc(j.label) + '</span>'
+        + summarySpan(j)
+        + '<span class="tag">' + esc(j.model) + '</span>'
+        + '</div>'
+        + '<div class="row-sub">' + j.turns + ' 步 · ' + fmtDur(j.durationSeconds) + esc(hint) + '</div>'
+        + '</div>'
+        + '<div class="btn-pair">'
+        + '<button class="ghost-btn" data-stream-btn="' + esc(j.taskId) + '">流</button>'
+        + '<button class="ghost-btn" data-progress-btn="' + esc(j.progressFile) + '">Trace</button>'
+        + '</div>'
+        + '</div>'
+        + (isWatching ? inlineStreamHtml(j, false) : '')
+        + '</div>';
     }).join('');
-
-    if (wasAtBottom) {
-      feed.scrollTop = feed.scrollHeight;
-    }
   }
 
   function renderStatsBreakdown(snap) {
@@ -991,7 +1142,6 @@ function buildStudioHtml(nonce) {
   function render(snap) {
     currentSnap = snap;
     renderHeaderAndQueue(snap);
-    renderLiveStream(snap);
 
     // Pending Worktrees
     const pending = (snap.recentJobs || []).filter((j) => j.hasPendingWorktree);
@@ -1053,47 +1203,8 @@ function buildStudioHtml(nonce) {
     }).join('');
     renderStatsBreakdown(snap);
 
-    // Recent Jobs
-    const recList = document.getElementById('recentList');
-    if (!snap.recentJobs || snap.recentJobs.length === 0) {
-      recList.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:4px 2px">暂无记录</div>';
-    } else {
-      recList.innerHTML = snap.recentJobs.slice(0, 6).map((j) => {
-        const dotCls = j.status === 'completed' ? '' : (j.status === 'timeout' ? 'amber' : 'rose');
-        const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : (j.status === 'failed' ? ' · 失败' : ''));
-        const errSnippet = (j.status !== 'completed' && j.error)
-          ? (' · ' + (j.error.length > 52 ? j.error.slice(0, 51) + '…' : j.error))
-          : '';
-        const hint = j.offloadHint ? (' · ' + j.offloadHint) : (errSnippet || statusNote);
-        const rowTitle = j.error ? ('点击查看事件流 — ' + j.error) : '点击查看事件流';
-        return \`
-          <div class="row-item">
-            <div class="row-main" data-stream-row="\${esc(j.taskId)}" title="\${esc(rowTitle)}">
-              <div class="row-title">
-                <span class="status-dot \${dotCls}"></span>
-                <span class="mono">\${esc(j.label)}</span>
-                <span class="tag">\${esc(j.model)}</span>
-              </div>
-              <div class="row-sub">\${j.turns} 步 · \${fmtDur(j.durationSeconds)}\${esc(hint)}</div>
-            </div>
-            <div class="btn-pair">
-              <button class="ghost-btn" data-stream-btn="\${esc(j.taskId)}">流</button>
-              <button class="ghost-btn" data-progress-btn="\${esc(j.progressFile)}">Trace</button>
-            </div>
-          </div>\`;
-      }).join('');
-      recList.querySelectorAll('[data-stream-row],[data-stream-btn]').forEach((el) => {
-        el.addEventListener('click', () => {
-          const tid = el.getAttribute('data-stream-row') || el.getAttribute('data-stream-btn');
-          openStreamFor(tid);
-        });
-      });
-      recList.querySelectorAll('[data-progress-btn]').forEach((el) => {
-        el.addEventListener('click', () => {
-          vscode.postMessage({ type: 'openProgress', filePath: el.getAttribute('data-progress-btn') });
-        });
-      });
-    }
+    renderRecentJobs(snap);
+    renderLiveStream(snap);
   }
 
   window.addEventListener('message', (event) => {

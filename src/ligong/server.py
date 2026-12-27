@@ -214,6 +214,7 @@ async def _execute_task(
     grace_sigint_seconds: float = 5.0,
     grace_sigterm_seconds: float = 5.0,
     label: str | None = None,
+    summary: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> None:
     if record.status != "running":
@@ -227,6 +228,7 @@ async def _execute_task(
     record.max_turns = _resolve_max_turns(max_turns)
     record.no_edit_turns = _resolve_no_edit_turns(no_edit_turns)
     record.label = label or record.label
+    record.summary = summary.strip() if summary and summary.strip() else record.summary
     record._on_event = on_event or record._on_event
     job_dir = Path(record.job_dir) if record.job_dir else get_job_dir(record.task_id)
     record.job_dir = str(job_dir)
@@ -349,6 +351,7 @@ async def _prepare_task_record(
     read_only: bool = False,
     output_dir: str | None = None,
     detached: bool = False,
+    summary: str | None = None,
 ) -> TaskRecord:
     check_recursion_guard()
     if not isinstance(permission_mode, str) or permission_mode not in VALID_PERMISSION_MODES:
@@ -403,6 +406,7 @@ async def _prepare_task_record(
         read_only=read_only,
         output_dir=str(Path(output_dir).expanduser().resolve()) if output_dir else None,
         detached=detached,
+        summary=summary.strip() if summary and summary.strip() else None,
         job_dir=str(job_dir),
         progress_file=str(job_dir / "progress.md"),
         events_file=str(job_dir / "events.jsonl"),
@@ -620,6 +624,7 @@ async def run_qoder_batch(
                 backend=rec_backend,
                 read_only=read_only or bool(item.get("read_only")),
                 output_dir=item.get("output_dir"),
+                summary=item.get("summary"),
             )
         except Exception as exc:  # noqa: BLE001 - surface per-item failure without aborting the batch
             prepared.append({"name": name, "record": None, "error": str(exc)})

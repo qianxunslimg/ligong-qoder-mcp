@@ -9,6 +9,7 @@ const test = require("node:test");
 const {
   cleanActivity,
   computeTooltipSignature,
+  deriveTaskSummary,
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
@@ -301,6 +302,81 @@ test("pending worktree entries dedupe shared worktrees and hide while occupied b
   }
 });
 
+test("task summary and prompt_preview metadata with legacy progress.md fallback", () => {
+  const sb = makeSandbox();
+  try {
+    const baseSec = 1_800_000_000;
+    const sumDir = path.join(sb.runsDir, "q-sum-a");
+    fs.mkdirSync(sumDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sumDir, "meta.json"),
+      JSON.stringify({
+        task_id: "q-sum-a",
+        label: "feat-auth",
+        status: "completed",
+        model: "Auto",
+        started_at: baseSec,
+        finished_at: baseSec + 20,
+        summary: "  修复登录超时  ",
+        prompt_preview: "Fix login timeout in src/auth.py\nAdd regression test",
+      }),
+      "utf8"
+    );
+
+    const legacyDir = path.join(sb.runsDir, "q-legacy-b");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacyProgress = path.join(legacyDir, "progress.md");
+    fs.writeFileSync(
+      path.join(legacyDir, "meta.json"),
+      JSON.stringify({
+        task_id: "q-legacy-b",
+        label: "legacy",
+        status: "completed",
+        model: "Auto",
+        started_at: baseSec + 10,
+        finished_at: baseSec + 30,
+        progress_file: legacyProgress,
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      legacyProgress,
+      [
+        "# Ligong Run `q-legacy-b`",
+        "",
+        "- **Model**: `Auto`",
+        "",
+        "## Prompt",
+        "",
+        "- **重构** 任务队列 UI 并修复滚动抖动",
+        "second line detail",
+        "",
+        "## Live Progress",
+        "",
+        "### Turn 1",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowSec: baseSec + 100 });
+    const summed = snap.recentJobs.find((j) => j.taskId === "q-sum-a");
+    assert.equal(summed.summary, "修复登录超时");
+    assert.match(summed.summaryDetail, /修复登录超时/);
+    assert.match(summed.summaryDetail, /Fix login timeout in src\/auth\.py/);
+
+    const legacy = snap.recentJobs.find((j) => j.taskId === "q-legacy-b");
+    assert.equal(legacy.summary, "重构 任务队列 UI 并修复滚动抖动");
+    assert.match(legacy.summaryDetail, /任务队列 UI/);
+    assert.doesNotMatch(legacy.summaryDetail, /Live Progress/);
+
+    assert.equal(deriveTaskSummary("", "# 修复标题\n- 详情"), "修复标题");
+    assert.equal(deriveTaskSummary("  ", "```\n- `清理` 缓存\n"), "清理 缓存");
+    assert.equal(deriveTaskSummary(" 手动概要  ", "ignored"), "手动概要");
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
 test("minimalist console HTML contains zero chunibyo copy and extension spawns zero terminals", () => {
   assert.equal(formatTokenShort(38420), "38.4k");
   assert.equal(formatDurationShort(125), "2m5s");
@@ -313,11 +389,23 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.match(html, /均衡协作/);
   assert.match(html, /力工优先/);
   assert.match(html, /运行队列/);
-  assert.match(html, /liveDrawer/);
+  assert.doesNotMatch(html, /id="liveDrawer"/);
+  assert.doesNotMatch(html, /liveDrawer/);
+  assert.doesNotMatch(html, /watchLatestBtn|toggleStreamBtn/);
+  assert.match(html, /inline-stream/);
+  assert.match(html, /data-inline-stream/);
+  assert.match(html, /task-summary/);
   assert.match(html, /statsDrawer/);
   assert.doesNotMatch(html, /modelSelect/);
   assert.doesNotMatch(html, /赛博鲁班|不朽力神|枸杞|摸鱼|小剧场/);
   assert.match(html, /data-diff/);
+
+  const activeQueuePanel = html.slice(
+    html.indexOf("<!-- 2. Active Worker Queue"),
+    html.indexOf("<!-- 3. Pending Worktrees")
+  );
+  assert.doesNotMatch(activeQueuePanel, /liveDrawer/);
+  assert.doesNotMatch(activeQueuePanel, /data-stream-feed/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.match(extSrc, /ligong\.openDiff/);

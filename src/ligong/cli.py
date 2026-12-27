@@ -263,6 +263,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         reasoning_effort=args.reasoning_effort,
         permission_mode=args.permission_mode,
         backend=_resolve_rule_backend(args.backend, args.cwd),
+        summary=args.summary,
     )
     await _execute_task(
         record,
@@ -277,6 +278,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         max_diff_chars=args.max_diff_chars,
         strict_mcp_config=not args.allow_external_mcp,
         label=args.worktree_name or record.task_id,
+        summary=args.summary,
         on_event=None if _is_quiet(args) else _stderr_event_printer,
     )
     _print_task_json(record.to_full_dict(), full_json=bool(getattr(args, "full_json", False)))
@@ -317,6 +319,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         "task_id": task_id,
         "backend": backend_name,
         "prompt": prompt,
+        "summary": args.summary,
         "cwd": str(cwd_path),
         "use_worktree": not args.no_worktree,
         "read_only": args.read_only,
@@ -340,6 +343,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     meta_payload = {
         "detached": True,
         "task_id": task_id,
+        "summary": args.summary,
         "backend": backend_name,
         "status": "running",
         "model": effective_model,
@@ -415,6 +419,7 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
             read_only=bool(req.get("read_only")),
             output_dir=req.get("output_dir"),
             detached=True,
+            summary=req.get("summary"),
         )
         record.job_dir = str(job_dir)
         record.progress_file = str(job_dir / "progress.md")
@@ -435,6 +440,7 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
                 max_diff_chars=int(req.get("max_diff_chars", 25000)),
                 strict_mcp_config=bool(req.get("strict_mcp_config", True)),
                 label=req.get("worktree_name") or task_id,
+                summary=req.get("summary"),
             )
         )
 
@@ -727,6 +733,7 @@ async def _run_one_batch_item(
             reasoning_effort=effort,
             permission_mode=perm_mode,
             backend=item_backend,
+            summary=item.get("summary"),
         )
         record.is_batch = True
         await _execute_task(
@@ -742,6 +749,7 @@ async def _run_one_batch_item(
             max_diff_chars=max_diff,
             strict_mcp_config=not args.allow_external_mcp,
             label=name,
+            summary=item.get("summary"),
             on_event=None if _is_quiet(args) else _stderr_event_printer,
         )
         out = record.to_full_dict()
@@ -1207,6 +1215,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("-m", "--model", default=None, help=f"Worker model override (qoder default: {DEFAULT_MODEL_FALLBACK}).")
         p.add_argument("--no-worktree", action="store_true", help="Allow direct writes to --cwd without isolation.")
         p.add_argument("--read-only", action="store_true", help="Expose host files read-only via Linux bubblewrap. No worktree.")
+        p.add_argument(
+            "--summary",
+            default=None,
+            help="Short human-readable task summary shown in the VS Code console (e.g. 8-18 chars).",
+        )
         p.add_argument("--reasoning-effort", default=None, help=f"Reasoning effort (default: {DEFAULT_REASONING_EFFORT_FALLBACK}).")
         p.add_argument("--permission-mode", default="bypass_permissions", help="qodercli permission mode.")
         p.add_argument("--append-system-prompt", default=None, help="Extra system prompt constraints.")
