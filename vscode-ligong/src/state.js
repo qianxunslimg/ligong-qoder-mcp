@@ -772,10 +772,10 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
   }
   const summary = rawSummary;
   const label = (meta && meta.label) || src.label || taskId;
-  const displayTitle = rawSummary || label;
+  const displayTitle = label;
   const detailParts = [];
   if (rawSummary) detailParts.push(rawSummary);
-  if (displayTitle !== taskId) detailParts.push(`ID: ${taskId}`);
+  if (label !== taskId) detailParts.push(`ID: ${taskId}`);
   if (promptPreview && promptPreview !== rawSummary) detailParts.push(promptPreview);
   const summaryDetail = detailParts.join("\n");
 

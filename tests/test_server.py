@@ -83,6 +83,8 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertEqual(s_run.summary, "修复登录超时")
         s_start = parser.parse_args(["start", "--cwd", "/tmp/repo", "--summary", "重构队列", "fix bug"])
         self.assertEqual(s_start.summary, "重构队列")
+        n_run = parser.parse_args(["run", "--cwd", "/tmp/repo", "--name", "review-pr1", "fix bug"])
+        self.assertEqual(n_run.name, "review-pr1")
 
         d_args = parser.parse_args(["doctor"])
         self.assertEqual(d_args.command, "doctor")
