@@ -79,6 +79,11 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertEqual(b_args.command, "batch")
         self.assertEqual(b_args.concurrency, 3)
 
+        s_run = parser.parse_args(["run", "--cwd", "/tmp/repo", "--summary", "修复登录超时", "fix bug"])
+        self.assertEqual(s_run.summary, "修复登录超时")
+        s_start = parser.parse_args(["start", "--cwd", "/tmp/repo", "--summary", "重构队列", "fix bug"])
+        self.assertEqual(s_start.summary, "重构队列")
+
         d_args = parser.parse_args(["doctor"])
         self.assertEqual(d_args.command, "doctor")
 
@@ -478,6 +483,32 @@ class TestQoderMcpServer(unittest.TestCase):
             self.assertEqual(data["status"], "completed")
             meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["status"], "completed")
+
+    def test_write_task_meta_persists_summary_and_prompt_preview(self) -> None:
+        from ligong.tasks import _write_task_meta
+
+        with tempfile.TemporaryDirectory() as d:
+            job_dir = Path(d) / "q-meta"
+            job_dir.mkdir(parents=True)
+            rec = TaskRecord(
+                task_id="q-meta",
+                prompt="  Fix login timeout in src/auth.py  ",
+                repo_dir=d,
+                exec_cwd=d,
+                job_dir=str(job_dir),
+                summary="修复登录超时",
+            )
+            with mock.patch("ligong.tasks.trace_enabled", return_value=True):
+                _write_task_meta(rec)
+            meta = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["summary"], "修复登录超时")
+            self.assertEqual(meta["prompt_preview"], "Fix login timeout in src/auth.py")
+
+            with mock.patch("ligong.tasks.trace_enabled", return_value=False):
+                _write_task_meta(rec)
+            meta_off = json.loads((job_dir / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta_off["summary"], "修复登录超时")
+            self.assertIsNone(meta_off["prompt_preview"])
 
     def test_publish_marks_failed_when_result_json_write_fails(self) -> None:
         with tempfile.TemporaryDirectory() as d:

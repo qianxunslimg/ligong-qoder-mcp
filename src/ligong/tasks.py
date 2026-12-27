@@ -14,6 +14,7 @@ from .config import (
     DEFAULT_MAX_RUNTIME_SECONDS,
     DEFAULT_MAX_TURNS,
     DEFAULT_NO_EDIT_SPIN_TURNS,
+    trace_enabled,
 )
 from .jobs import append_job_event, atomic_write_json, task_icon
 from .processes import process_token
@@ -64,6 +65,7 @@ class TaskRecord:
     timeout_reason: str | None = None  # None | idle_timeout | max_runtime | max_turns | no_edit_spin
     termination_method: str | None = None  # None | sigint | sigterm | sigkill | exited
     label: str | None = None
+    summary: str | None = None
     job_dir: str | None = None
     progress_file: str | None = None
     events_file: str | None = None
@@ -297,6 +299,10 @@ def _write_task_meta(record: TaskRecord) -> None:
     meta: dict[str, Any] = {
         "task_id": record.task_id,
         "label": record.label or record.task_id,
+        "summary": record.summary,
+        "prompt_preview": (
+            record.prompt.strip()[:400] if trace_enabled() and record.prompt else None
+        ),
         "status": record.status,
         "backend": record.backend,
         "permission_mode": record.permission_mode,
