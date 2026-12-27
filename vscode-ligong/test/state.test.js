@@ -362,8 +362,9 @@ test("task summary and prompt_preview metadata with legacy progress.md fallback"
     const summed = snap.recentJobs.find((j) => j.taskId === "q-sum-a");
     assert.equal(summed.taskId, "q-sum-a");
     assert.equal(summed.summary, "修复登录超时");
-    assert.equal(summed.displayTitle, "修复登录超时");
-    assert.match(summed.summaryDetail, /修复登录超时/);
+    assert.equal(summed.label, "feat-auth");
+    assert.equal(summed.displayTitle, "feat-auth");
+    assert.ok(summed.summaryDetail.startsWith("修复登录超时"));
     assert.match(summed.summaryDetail, /ID: q-sum-a/);
     assert.match(summed.summaryDetail, /Fix login timeout in src\/auth\.py/);
 
@@ -400,7 +401,7 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.match(html, /inline-stream/);
   assert.match(html, /data-inline-stream/);
   assert.doesNotMatch(html, /task-summary/);
-  assert.match(html, /j\.displayTitle \|\| j\.label/);
+  assert.match(html, /esc\(j\.label\)/);
   assert.match(html, /statsDrawer/);
   assert.doesNotMatch(html, /modelSelect/);
   assert.doesNotMatch(html, /赛博鲁班|不朽力神|枸杞|摸鱼|小剧场/);

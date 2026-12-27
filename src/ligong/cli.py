@@ -277,7 +277,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         no_edit_turns=args.no_edit_turns,
         max_diff_chars=args.max_diff_chars,
         strict_mcp_config=not args.allow_external_mcp,
-        label=args.worktree_name or record.task_id,
+        label=args.name or args.worktree_name or record.task_id,
         summary=args.summary,
         on_event=None if _is_quiet(args) else _stderr_event_printer,
     )
@@ -325,6 +325,7 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         "read_only": args.read_only,
         "output_dir": args.output_dir,
         "worktree_name": args.worktree_name,
+        "name": args.name,
         "model": effective_model,
         "reasoning_effort": effective_effort,
         "permission_mode": args.permission_mode,
@@ -439,7 +440,7 @@ async def _cmd_worker(args: argparse.Namespace) -> int:
                 no_edit_turns=req.get("no_edit_turns"),
                 max_diff_chars=int(req.get("max_diff_chars", 25000)),
                 strict_mcp_config=bool(req.get("strict_mcp_config", True)),
-                label=req.get("worktree_name") or task_id,
+                label=req.get("name") or req.get("worktree_name") or task_id,
                 summary=req.get("summary"),
             )
         )
@@ -1218,7 +1219,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--summary",
             default=None,
-            help="Short human-readable task summary shown in the VS Code console (e.g. 8-18 chars).",
+            help="Short Chinese description shown on hover in the VS Code console.",
         )
         p.add_argument("--reasoning-effort", default=None, help=f"Reasoning effort (default: {DEFAULT_REASONING_EFFORT_FALLBACK}).")
         p.add_argument("--permission-mode", default="bypass_permissions", help="qodercli permission mode.")
@@ -1274,6 +1275,7 @@ def build_parser() -> argparse.ArgumentParser:
         add_common_exec_flags(p)
         p.add_argument("--output-dir", help="Dedicated empty report directory outside the project (requires --read-only).")
         p.add_argument("--worktree-name", default=None, help="Custom suffix for worktree dir and branch.")
+        p.add_argument("--name", default=None, help="Short English slug label for --read-only / --no-worktree runs (e.g. review-pr1).")
         p.add_argument("-r", "--resume", default=None, help="Resume a previous qodercli session_id.")
         p.add_argument("-f", "--prompt-file", default=None, help="Read task prompt from a file.")
         p.add_argument("prompt", nargs="*", help="Task prompt (or pipe via stdin / --prompt-file).")
