@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+RECOMMENDED_QODER_VERSION = (1, 0, 47)
 DEFAULT_MODEL_FALLBACK = "Auto"
 DEFAULT_REASONING_EFFORT_FALLBACK = "auto"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300
@@ -319,6 +323,100 @@ def _resolve_no_edit_turns(no_edit_turns: int | None) -> int:
     return _resolve_int_setting(no_edit_turns, "LIGONG_NO_EDIT_TURNS", DEFAULT_NO_EDIT_SPIN_TURNS)
 
 
+def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
+    """Extract the first major.minor.patch tuple from a CLI version string."""
+    if not raw:
+        return None
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", raw)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def qoder_version_warning(raw_version: str | None) -> str | None:
+    """Return an upgrade warning when qodercli is older than RECOMMENDED_QODER_VERSION."""
+    parsed = parse_semver(raw_version)
+    if parsed is None or parsed >= RECOMMENDED_QODER_VERSION:
+        return None
+    min_ver = ".".join(str(x) for x in RECOMMENDED_QODER_VERSION)
+    cur_ver = ".".join(str(x) for x in parsed)
+    return (
+        f"qodercli {cur_ver} is below recommended >= {min_ver}; "
+        "unsupported flags (e.g. --no-session-persistence) will be skipped"
+    )
+
+
+def _qoder_supports_no_session_persistence(qbin: str, *, read_only: bool = False) -> bool:
+    """Probe `qodercli --help` with a stat-keyed cache so upgrades invalidate it."""
+    if os.sep not in qbin and (os.altsep is None or os.altsep not in qbin):
+        resolved = shutil.which(qbin) or qbin
+    else:
+        resolved = qbin
+    resolved_real = os.path.realpath(resolved)
+    try:
+        st = os.stat(resolved_real)
+        dev: int | None = st.st_dev
+        ino: int | None = st.st_ino
+        mtime_ns: int | None = st.st_mtime_ns
+        ctime_ns: int | None = st.st_ctime_ns
+        size: int | None = st.st_size
+    except OSError:
+        dev = ino = mtime_ns = ctime_ns = size = None
+    return _probe_no_session_persistence(
+        resolved_real, dev, ino, mtime_ns, ctime_ns, size, read_only=read_only
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def _probe_no_session_persistence(
+    qbin: str,
+    dev: int | None,
+    ino: int | None,
+    mtime_ns: int | None,
+    ctime_ns: int | None,
+    size: int | None,
+    *,
+    read_only: bool = False,
+) -> bool:
+    """Probe `qodercli --help` once per binary identity to check flag support."""
+    _ = (dev, ino, mtime_ns, ctime_ns, size)
+    cmd = [qbin, "--help"]
+    if read_only:
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            return False
+        cmd = [
+            bwrap,
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--",
+            qbin,
+            "--help",
+        ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=False,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    output = (proc.stdout or b"") + (proc.stderr or b"")
+    return re.search(rb"(?:^|[\s,])--no-session-persistence(?:\s|$|,)", output) is not None
+
+
 def _build_qoder_command(
     prompt: str,
     exec_cwd: str,
@@ -338,8 +436,9 @@ def _build_qoder_command(
             f"Must be one of: {', '.join(sorted(VALID_PERMISSION_MODES))}"
         )
 
+    qbin = _resolve_qoder_bin()
     cmd = [
-        _resolve_qoder_bin(),
+        qbin,
         "-p",
         "-o",
         output_format,
@@ -352,7 +451,9 @@ def _build_qoder_command(
         cmd.append("--strict-mcp-config")
     if os.environ.get("LIGONG_ALLOW_NESTED") != "1":
         cmd.extend(["--disallowed-tools", "Agent,Skill"])
-    if read_only and not resume_session_id:
+    if read_only and not resume_session_id and _qoder_supports_no_session_persistence(
+        qbin, read_only=read_only
+    ):
         cmd.append("--no-session-persistence")
     if model:
         cmd.extend(["-m", model])

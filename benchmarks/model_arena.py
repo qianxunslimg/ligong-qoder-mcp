@@ -45,7 +45,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from ligong.config import _resolve_qoder_bin
+from ligong.config import _qoder_supports_no_session_persistence, _resolve_qoder_bin
 
 
 def _load_module_from_file(mod_name: str, file_path: pathlib.Path) -> Any:
@@ -1111,12 +1111,17 @@ def run_cell(
                 "--strict-mcp-config",
                 "--disallowed-tools",
                 "Agent,Skill",
-                "--no-session-persistence",
-                "--append-system-prompt",
-                ARENA_SYSTEM_PROMPT,
-                "-m",
-                model,
             ]
+            if _qoder_supports_no_session_persistence(qbin):
+                cmd.append("--no-session-persistence")
+            cmd.extend(
+                [
+                    "--append-system-prompt",
+                    ARENA_SYSTEM_PROMPT,
+                    "-m",
+                    model,
+                ]
+            )
             if effort and effort.lower() not in ("auto", "default"):
                 cmd.extend(["--reasoning-effort", effort])
             cmd.extend(["--", prompt])

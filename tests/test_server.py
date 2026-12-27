@@ -11,7 +11,12 @@ from unittest import mock
 
 from ligong import cli as cli_module
 from ligong.cli import build_parser, main
-from ligong.config import match_path_rule
+from ligong.config import (
+    _qoder_supports_no_session_persistence,
+    match_path_rule,
+    parse_semver,
+    qoder_version_warning,
+)
 from ligong.server import (
     DEFAULT_MODEL_FALLBACK,
     DEFAULT_REASONING_EFFORT_FALLBACK,
@@ -101,8 +106,17 @@ class TestQoderMcpServer(unittest.TestCase):
         self.assertIn("sess-123", cmd)
         self.assertEqual(cmd[-2:], ["--", "Add unit tests"])
 
-        ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
-        self.assertIn("--no-session-persistence", ro_cmd)
+        with mock.patch(
+            "ligong.config._qoder_supports_no_session_persistence", return_value=True
+        ):
+            ro_cmd = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
+            self.assertIn("--no-session-persistence", ro_cmd)
+
+        with mock.patch(
+            "ligong.config._qoder_supports_no_session_persistence", return_value=False
+        ):
+            ro_cmd_legacy = _build_qoder_command("Audit", "/tmp/repo", read_only=True)
+            self.assertNotIn("--no-session-persistence", ro_cmd_legacy)
 
         auto_cmd = _build_qoder_command(
             "Quick fix",
@@ -112,6 +126,108 @@ class TestQoderMcpServer(unittest.TestCase):
         )
         self.assertIn("Auto", auto_cmd)
         self.assertNotIn("--reasoning-effort", auto_cmd)
+
+    def test_qoder_version_warning(self) -> None:
+        self.assertEqual(parse_semver("1.0.34"), (1, 0, 34))
+        self.assertEqual(parse_semver("qodercli 1.0.47-beta"), (1, 0, 47))
+        self.assertIsNone(parse_semver(None))
+        warn = qoder_version_warning("1.0.34")
+        self.assertIsNotNone(warn)
+        assert warn is not None
+        self.assertIn("1.0.34", warn)
+        self.assertIn("1.0.47", warn)
+        self.assertIsNone(qoder_version_warning("1.0.47"))
+        self.assertIsNone(qoder_version_warning("1.1.0"))
+        self.assertIsNone(qoder_version_warning(None))
+
+    def test_qoder_supports_no_session_persistence_cache_invalidation(self) -> None:
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+            self.assertFalse(kwargs.get("text"))
+            out = Path(cmd[0]).read_bytes()
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=b"")
+
+        with tempfile.TemporaryDirectory() as d, mock.patch(
+            "ligong.config.subprocess.run", side_effect=fake_run
+        ):
+            qbin = Path(d) / "qodercli"
+            qbin.write_text("--no-session-persistence\n", encoding="utf-8")
+            self.assertTrue(_qoder_supports_no_session_persistence(str(qbin)))
+
+            qbin.write_text("--other-flag-now\n", encoding="utf-8")
+            os.utime(qbin, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+            self.assertFalse(_qoder_supports_no_session_persistence(str(qbin)))
+
+            target_a = Path(d) / "target-a"
+            target_b = Path(d) / "target-b"
+            target_a.write_text("--no-session-persistence\n", encoding="utf-8")
+            target_b.write_text("--other-flag-now\n", encoding="utf-8")
+            link = Path(d) / "qodercli-link"
+            link.symlink_to(target_a)
+            self.assertTrue(_qoder_supports_no_session_persistence(str(link)))
+            link.unlink()
+            link.symlink_to(target_b)
+            self.assertFalse(_qoder_supports_no_session_persistence(str(link)))
+
+        with tempfile.TemporaryDirectory() as d, mock.patch(
+            "ligong.config.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["qodercli", "--help"], 1, stdout=b"--no-session-persistence\n", stderr=b""
+            ),
+        ):
+            qbin = Path(d) / "qodercli"
+            qbin.write_text("ignored", encoding="utf-8")
+            self.assertFalse(_qoder_supports_no_session_persistence(str(qbin)))
+
+        with tempfile.TemporaryDirectory() as d, mock.patch(
+            "ligong.config.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                ["qodercli", "--help"],
+                0,
+                stdout=b"\xff\xfe --no-session-persistence\n",
+                stderr=b"",
+            ),
+        ):
+            qbin = Path(d) / "qodercli"
+            qbin.write_text("ignored", encoding="utf-8")
+            self.assertTrue(_qoder_supports_no_session_persistence(str(qbin)))
+
+    def test_doctor_reports_qoder_version_warning(self) -> None:
+        async def fake_probe(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+            prog = Path(cmd[0]).name
+            if "--version" in cmd:
+                if "qoder" in prog:
+                    return 0, "qodercli 1.0.34", ""
+                if "codex" in prog:
+                    return 0, "codex-cli 0.1.0", ""
+                return 0, "git version 2.43.0", ""
+            return 0, "", ""
+
+        fake_which = {
+            "git": "/usr/bin/git",
+            "bwrap": "/usr/bin/bwrap",
+            "true": "/usr/bin/true",
+        }.get
+
+        buf = StringIO()
+        with (
+            mock.patch.dict(os.environ, {"PATH": ""}),
+            mock.patch.object(cli_module.shutil, "which", side_effect=fake_which),
+            mock.patch.object(cli_module, "_resolve_qoder_bin", return_value="qodercli"),
+            mock.patch.object(cli_module, "resolve_codex_bin", return_value="codex"),
+            mock.patch.object(
+                cli_module, "_probe_cmd", mock.AsyncMock(side_effect=fake_probe)
+            ),
+            redirect_stdout(buf),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            main(["doctor"])
+        self.assertEqual(ctx.exception.code, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["qodercli_version"], "qodercli 1.0.34")
+        self.assertEqual(payload["backends"]["qoder"]["recommended_min_version"], "1.0.47")
+        self.assertTrue(payload["warnings"])
+        self.assertIn("1.0.34", payload["warnings"][0])
+        self.assertEqual(payload["backends"]["qoder"]["warning"], payload["warnings"][0])
 
     def test_build_qoder_command_invalid_permission_mode(self) -> None:
         with self.assertRaises(ValueError):
