@@ -37,6 +37,7 @@ from .git_ops import (
     claim_worktree,
     direct_baseline,
     finish_review,
+    get_head_commit,
     merge_worktree_branch,
     resolve_managed_repo_dir,
     review_worktree,
@@ -68,7 +69,15 @@ from .jobs import (
     read_job_result,
 )
 from .stats import estimate_tokens, record_task_stats
-from .tasks import _TASKS, TaskRecord, _emit_task_event, _output_text, _write_task_meta
+from .tasks import (
+    _TASKS,
+    TaskRecord,
+    _emit_task_event,
+    _output_text,
+    _write_task_meta,
+    build_pending_worktrees_hint,
+    build_worktree_next_action,
+)
 
 MCP_INSTRUCTIONS = (
     "Use ligong-qoder-mcp to delegate coding/review tasks to local qodercli in isolated git worktrees. "
@@ -198,6 +207,54 @@ def _publish(record: TaskRecord, status: str) -> None:
             _write_task_meta(record)
 
 
+async def _finalize_worktree_state(
+    record: TaskRecord,
+    status: str,
+    managed: bool,
+) -> None:
+    if (
+        status == "completed"
+        and managed
+        and not record.read_only
+        and record.worktree_path
+        and record.branch
+        and not record.worktree_reused
+        and not (record.git_status or "").strip()
+        and record.base_commit
+    ):
+        try:
+            current_head = await get_head_commit(record.worktree_path)
+        except Exception:  # noqa: BLE001 - unknown HEAD must not risk auto-cleanup
+            current_head = None
+        if current_head == record.base_commit:
+            try:
+                removed = await _remove_worktree(
+                    repo_dir=record.repo_dir,
+                    worktree_path=record.worktree_path,
+                    branch=record.branch,
+                    delete_branch=True,
+                    force=True,
+                    task_id=record.task_id,
+                )
+            except Exception:  # noqa: BLE001 - cleanup failure must not fail the task
+                removed = None
+            if isinstance(removed, dict) and removed.get("ok"):
+                record.worktree_auto_cleaned = True
+                record.worktree_path = None
+                record.branch = None
+    if (
+        record.worktree_path
+        and not record.read_only
+        and not record.next_action
+    ):
+        try:
+            on_disk = await asyncio.to_thread(Path(record.worktree_path).is_dir)
+        except OSError:
+            on_disk = False
+        if on_disk:
+            record.next_action = build_worktree_next_action(record.task_id)
+
+
 async def _execute_task(
     record: TaskRecord,
     *,
@@ -261,6 +318,7 @@ async def _execute_task(
                 )
                 if owner:
                     managed = True
+                    record.worktree_reused = not record.worktree_path
                     record.base_commit = owner["base"]
                     record.repo_dir, record.worktree_path, record.branch = (
                         owner["repo"],
@@ -334,6 +392,7 @@ async def _execute_task(
             if status == "completed":
                 status = "failed"
             record.error = f"{record.error or ''} Git review failed: {exc}".strip()
+    await _finalize_worktree_state(record, status, managed)
     _publish(record, status)
 
 
@@ -717,6 +776,16 @@ async def run_qoder_batch(
         "task_ids": task_ids,
         "results": results,
     }
+    pending_worktrees = [
+        e["record"].task_id
+        for e in entries
+        if e.get("record")
+        and e["record"].worktree_path
+        and not e["record"].worktree_auto_cleaned
+    ]
+    if pending_worktrees:
+        result["pending_worktrees"] = pending_worktrees
+        result["cleanup_hint"] = build_pending_worktrees_hint(pending_worktrees)
     if running:
         running_ids = [
             e["record"].task_id for e in entries if e.get("record") and e["record"].status == "running"

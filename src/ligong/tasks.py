@@ -87,6 +87,9 @@ class TaskRecord:
     _on_event: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False)
     backend: str = "qoder"
     permission_mode: str = "bypass_permissions"
+    worktree_reused: bool = False
+    worktree_auto_cleaned: bool = False
+    next_action: str | None = None
     _active_tool_ids: set[str] = field(default_factory=set, repr=False)
     _brain_turn_tokens: int | None = field(default=None, repr=False)
     _brain_turn_checked: bool = field(default=False, repr=False)
@@ -181,6 +184,10 @@ class TaskRecord:
             summary["progress_file"] = self.progress_file
         if self.job_dir:
             summary["job_dir"] = self.job_dir
+        if self.worktree_auto_cleaned:
+            summary["worktree_auto_cleaned"] = True
+        if self.next_action:
+            summary["next_action"] = self.next_action
         return summary
 
     def to_full_dict(self) -> dict[str, Any]:
@@ -255,6 +262,21 @@ class TaskRecord:
 
 
 _TASKS: dict[str, TaskRecord] = {}
+
+
+def build_worktree_next_action(task_id: str) -> str:
+    return (
+        f"Worktree pending: run `ligong merge {task_id}` to land "
+        f"or `ligong clean {task_id} --force` to discard."
+    )
+
+
+def build_pending_worktrees_hint(task_ids: list[str]) -> str:
+    joined = ", ".join(task_ids)
+    return (
+        f"Pending worktrees ({len(task_ids)}): {joined}. "
+        "Run `ligong merge <task_id>` to land or `ligong clean <task_id> --force` to discard."
+    )
 
 
 def _output_text(record: TaskRecord) -> str:
@@ -336,6 +358,10 @@ def _write_task_meta(record: TaskRecord) -> None:
         "base_commit": record.base_commit,
         "child_pid": record._proc.pid if record._proc is not None else None,
     }
+    if record.worktree_auto_cleaned:
+        meta["worktree_auto_cleaned"] = True
+    if record.next_action:
+        meta["next_action"] = record.next_action
     try:
         atomic_write_json(meta_path, meta)
     except OSError:

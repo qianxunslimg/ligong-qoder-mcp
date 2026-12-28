@@ -58,6 +58,11 @@ async def get_git_toplevel(path: str) -> str | None:
     return out.removesuffix("\n") if rc == 0 and out else None
 
 
+async def get_head_commit(path: str) -> str | None:
+    rc, out, _ = await run_simple_cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=path, timeout=10.0)
+    return out.strip() if rc == 0 and out else None
+
+
 def resolve_managed_repo_dir(cwd: str) -> str:
     """Return the original repository directory when cwd is inside a managed worktree."""
     try:
@@ -378,7 +383,7 @@ async def _remove_locked(
     force: bool,
     task_id: str | None,
 ) -> dict[str, Any]:
-    info = await _identity(repo_dir, worktree_path, branch)
+    info = await _identity(repo_dir, worktree_path, branch, claimant=task_id)
     if task_id and info["task_id"] != task_id:
         raise ValueError("Task no longer owns this worktree")
     repo, wt, branch = info["repo"], info["path"], info["branch"]

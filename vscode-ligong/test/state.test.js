@@ -414,9 +414,16 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.doesNotMatch(activeQueuePanel, /liveDrawer/);
   assert.doesNotMatch(activeQueuePanel, /data-stream-feed/);
 
+  assert.match(html, /id="cleanAllWtBtn"[^>]*>全部清理<\/button>/);
+  assert.match(html, /class="ghost-btn hidden"[^>]*id="cleanAllWtBtn"/);
+  assert.match(html, /cleanAllWtBtn[\s\S]*?type:\s*'cleanAllWorktrees'/);
+  assert.match(html, /pending\.length\s*>=\s*2/);
+
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.match(extSrc, /ligong\.openDiff/);
   assert.doesNotMatch(extSrc, /createTerminal/);
+  assert.match(extSrc, /case "cleanAllWorktrees"/);
+  assert.match(extSrc, /showWarningMessage\([\s\S]*?modal:\s*true/);
   assert.match(extSrc, /result\.diff_scope === "turn_incremental"/);
   assert.match(extSrc, /本轮无新增改动（查看累计变更请运行 ligong review）/);
   assert.match(
