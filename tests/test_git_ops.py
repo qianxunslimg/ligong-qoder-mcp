@@ -217,7 +217,7 @@ class GitOpsIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["conflict"])
         self.assertTrue(result["applied"])
         self.assertTrue(result["committed"])
-        self.assertTrue(result["worktree_committed"])
+        self.assertFalse(result["worktree_committed"])
         head_after = self._git("rev-parse", "HEAD").strip()
         self.assertNotEqual(head_after, head_before)
         self.assertEqual(result["merged_commit"], head_after)

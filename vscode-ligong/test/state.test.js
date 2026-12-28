@@ -417,17 +417,190 @@ test("minimalist console HTML contains zero chunibyo copy and extension spawns z
   assert.match(html, /id="cleanAllWtBtn"[^>]*>全部清理<\/button>/);
   assert.match(html, /class="ghost-btn hidden"[^>]*id="cleanAllWtBtn"/);
   assert.match(html, /cleanAllWtBtn[\s\S]*?type:\s*'cleanAllWorktrees'/);
-  assert.match(html, /pending\.length\s*>=\s*2/);
+  assert.match(html, /visiblePending\.length\s*>=\s*2/);
+  assert.match(html, /visiblePending\.map\(\(j\) => j\.taskId\)/);
+  assert.match(html, /type:\s*'cleanAllWorktrees',\s*taskIds/);
+  assert.match(html, /cleanAllPending = true;[\s\S]*?btn\.disabled = true;/);
+  assert.match(html, /msg\.opKey === 'cleanAll'[\s\S]*?cleanAllBtn\.disabled = false;/);
+  assert.match(html, /\.filter\(\(j\) => j\.hasPendingWorktree && !j\.isRunning && j\.status !== 'running'\)/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.match(extSrc, /ligong\.openDiff/);
   assert.doesNotMatch(extSrc, /createTerminal/);
   assert.match(extSrc, /case "cleanAllWorktrees"/);
+  assert.match(extSrc, /executeCleanAllWorktrees\(msg\.taskIds\)/);
   assert.match(extSrc, /showWarningMessage\([\s\S]*?modal:\s*true/);
+  assert.match(extSrc, /let cleanAllInFlight = false;/);
+  assert.match(extSrc, /async function executeCleanAllWorktrees\(requestedTaskIds\)/);
+
+  const cleanAllFn = extSrc.slice(
+    extSrc.indexOf("async function executeCleanAllWorktrees(requestedTaskIds)"),
+    extSrc.indexOf("function handleWebviewMessage(msg)")
+  );
+  assert.ok(cleanAllFn.length > 0);
+  assert.match(cleanAllFn, /if \(cleanAllInFlight\) return;/);
+  assert.match(cleanAllFn, /cleanAllInFlight = true;/);
+  assert.match(cleanAllFn, /let postedOpDone = false;/);
+  assert.match(cleanAllFn, /try \{[\s\S]*?\} finally \{\s*cleanAllInFlight = false;[\s\S]*?if \(!postedOpDone\)/);
+  assert.match(cleanAllFn, /const requested = Array\.isArray\(requestedTaskIds\)/);
+  assert.match(cleanAllFn, /if \(requested\.size === 0\) \{[\s\S]*?return;\s*\}/);
+  assert.match(cleanAllFn, /requested\.has\(j\.taskId\)/);
+  assert.doesNotMatch(cleanAllFn, /slice\(0, 4\)/);
+  assert.match(cleanAllFn, /!j\.isRunning\s*&&\s*j\.status !== "running"/);
+  assert.match(cleanAllFn, /const repoName = job\.repoDir \? path\.basename\(job\.repoDir\) : "repo";/);
+  assert.match(cleanAllFn, /const branch = job\.branch \|\| "\(detached\)";/);
+  assert.match(cleanAllFn, /`- \$\{repoName\}: \$\{branch\} \(\$\{job\.taskId\}\)`/);
+  assert.match(cleanAllFn, /\$\{targets\.join\("\\n"\)\}/);
+  assert.match(cleanAllFn, /await runLigongCli\(\["clean", job\.taskId, "--force"\]\)/);
+  assert.match(cleanAllFn, /opKey: "cleanAll"/);
   assert.match(extSrc, /result\.diff_scope === "turn_incremental"/);
   assert.match(extSrc, /本轮无新增改动（查看累计变更请运行 ligong review）/);
   assert.match(
     extSrc,
     /if \(!diffText\.trim\(\) && turnIncremental\) \{[\s\S]*?showInformationMessage\([\s\S]*?return;\s*\}/
   );
+});
+
+test("cleanAll worktree op always posts opDone and rejects empty task ids", async () => {
+  const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
+  const start = extSrc.indexOf("async function executeCleanAllWorktrees(requestedTaskIds)");
+  const end = extSrc.indexOf("function handleWebviewMessage(msg)");
+  assert.ok(start > 0 && end > start);
+  const fnSrc = extSrc.slice(start, end).trim();
+  const snap = {
+    recentJobs: [
+      {
+        taskId: "q-1",
+        hasPendingWorktree: true,
+        isRunning: false,
+        status: "completed",
+        repoDir: "/tmp/repo",
+        branch: "ligong/a",
+      },
+    ],
+  };
+
+  function makeRunner(overrides = {}) {
+    const posted = [];
+    let readSnapshotCalls = 0;
+    const io = {
+      readSnapshot: () => {
+        readSnapshotCalls += 1;
+        return snap;
+      },
+      render: () => {},
+      postToWebviews: (msg) => posted.push(msg),
+      runLigongCli: async () => ({}),
+      vscode: { window: { showWarningMessage: async () => "全部清理" } },
+      ...overrides,
+    };
+    if (overrides.readSnapshot) {
+      io.readSnapshot = (...args) => {
+        readSnapshotCalls += 1;
+        return overrides.readSnapshot(...args);
+      };
+    }
+    const factory = new Function(
+      "readSnapshot",
+      "render",
+      "postToWebviews",
+      "runLigongCli",
+      "vscode",
+      "path",
+      "focusedStreamTaskId",
+      `let cleanAllInFlight = false;\n${fnSrc}\nreturn executeCleanAllWorktrees;`
+    );
+    const run = factory(
+      io.readSnapshot,
+      io.render,
+      io.postToWebviews,
+      io.runLigongCli,
+      io.vscode,
+      path,
+      null
+    );
+    return { run, posted, getReadSnapshotCalls: () => readSnapshotCalls };
+  }
+
+  const empty = makeRunner();
+  await empty.run();
+  assert.equal(empty.getReadSnapshotCalls(), 0);
+  assert.equal(empty.posted.length, 1);
+  assert.deepEqual(empty.posted[0], {
+    type: "opDone",
+    ok: true,
+    opKey: "cleanAll",
+    message: "没有可清理的待处理分支",
+  });
+  await empty.run([]);
+  assert.equal(empty.posted.length, 2);
+  assert.equal(empty.getReadSnapshotCalls(), 0);
+
+  const snapThrow = makeRunner({
+    readSnapshot: () => {
+      throw new Error("snapshot boom");
+    },
+  });
+  await snapThrow.run(["q-1"]);
+  assert.equal(snapThrow.posted.length, 1);
+  assert.equal(snapThrow.posted[0].type, "opDone");
+  assert.equal(snapThrow.posted[0].opKey, "cleanAll");
+  assert.equal(snapThrow.posted[0].ok, false);
+  assert.match(snapThrow.posted[0].message, /snapshot boom/);
+
+  const warnThrow = makeRunner({
+    vscode: {
+      window: {
+        showWarningMessage: async () => {
+          throw new Error("dialog boom");
+        },
+      },
+    },
+  });
+  await warnThrow.run(["q-1"]);
+  assert.equal(warnThrow.posted.length, 1);
+  assert.equal(warnThrow.posted[0].type, "opDone");
+  assert.equal(warnThrow.posted[0].opKey, "cleanAll");
+  assert.equal(warnThrow.posted[0].ok, false);
+  assert.match(warnThrow.posted[0].message, /dialog boom/);
+
+  let renderCalls = 0;
+  const renderThrow = makeRunner({
+    render: () => {
+      renderCalls += 1;
+      throw new Error("render boom");
+    },
+  });
+  await renderThrow.run(["q-1"]);
+  assert.ok(renderCalls >= 1);
+  assert.equal(renderThrow.posted.length, 1);
+  assert.equal(renderThrow.posted[0].type, "opDone");
+  assert.equal(renderThrow.posted[0].opKey, "cleanAll");
+  assert.equal(renderThrow.posted[0].ok, false);
+  assert.match(renderThrow.posted[0].message, /render boom/);
+
+  const noReplacement = makeRunner({
+    readSnapshot: () => ({
+      recentJobs: [
+        {
+          taskId: "q-other",
+          hasPendingWorktree: true,
+          isRunning: false,
+          status: "completed",
+        },
+      ],
+    }),
+  });
+  await noReplacement.run(["q-missing"]);
+  assert.equal(noReplacement.posted.length, 1);
+  assert.equal(noReplacement.posted[0].opKey, "cleanAll");
+  assert.equal(noReplacement.posted[0].ok, true);
+  assert.equal(noReplacement.posted[0].message, "没有可清理的待处理分支");
+
+  const success = makeRunner();
+  await success.run(["q-1"]);
+  assert.equal(success.posted.length, 1);
+  assert.equal(success.posted[0].opKey, "cleanAll");
+  assert.equal(success.posted[0].ok, true);
+  assert.match(success.posted[0].message, /已清理全部 1 个/);
 });

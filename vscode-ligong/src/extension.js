@@ -175,6 +175,7 @@ function activate(context) {
   let currentPollMs = POLL_IDLE_MS;
   let debounceTimer = null;
   let backgroundModelSyncDone = false;
+  let cleanAllInFlight = false;
 
   const webviews = new Set();
   let standalonePanel = null;
@@ -245,35 +246,88 @@ function activate(context) {
     }
   }
 
-  async function executeCleanAllWorktrees() {
-    const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
-    const pending = snap.recentJobs.filter((j) => j.hasPendingWorktree);
-    if (pending.length === 0) return;
-    const choice = await vscode.window.showWarningMessage(
-      `确认强制清理全部 ${pending.length} 个待处理分支与 worktree？`,
-      { modal: true },
-      "全部清理"
-    );
-    if (choice !== "全部清理") return;
-    let cleaned = 0;
-    const failed = [];
-    for (const job of pending) {
+  async function executeCleanAllWorktrees(requestedTaskIds) {
+    if (cleanAllInFlight) return;
+    cleanAllInFlight = true;
+    let postedOpDone = false;
+    const postCleanAllDone = (ok, message) => {
+      postToWebviews({ type: "opDone", ok, opKey: "cleanAll", message });
+      postedOpDone = true;
+    };
+    try {
+      const requested = Array.isArray(requestedTaskIds)
+        ? new Set(requestedTaskIds.filter((id) => typeof id === "string" && id))
+        : new Set();
+      if (requested.size === 0) {
+        postCleanAllDone(true, "没有可清理的待处理分支");
+        return;
+      }
+      const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
+      const pending = snap.recentJobs.filter(
+        (j) =>
+          requested.has(j.taskId) &&
+          j.hasPendingWorktree &&
+          !j.isRunning &&
+          j.status !== "running"
+      );
+      if (pending.length === 0) {
+        render();
+        postCleanAllDone(true, "没有可清理的待处理分支");
+        return;
+      }
+      const targets = pending.map((job) => {
+        const repoName = job.repoDir ? path.basename(job.repoDir) : "repo";
+        const branch = job.branch || "(detached)";
+        return `- ${repoName}: ${branch} (${job.taskId})`;
+      });
+      const choice = await vscode.window.showWarningMessage(
+        `确认强制清理以下 ${pending.length} 个待处理分支与 worktree？\n\n${targets.join("\n")}`,
+        { modal: true },
+        "全部清理"
+      );
+      if (choice !== "全部清理") {
+        postCleanAllDone(true, "已取消全部清理");
+        return;
+      }
+      let cleaned = 0;
+      const failed = [];
+      for (const job of pending) {
+        try {
+          await runLigongCli(["clean", job.taskId, "--force"]);
+          cleaned += 1;
+        } catch (err) {
+          failed.push(`${job.taskId}: ${err && err.message ? err.message : String(err)}`);
+        }
+      }
+      render();
+      postCleanAllDone(
+        failed.length === 0,
+        failed.length === 0
+          ? `已清理全部 ${cleaned} 个待处理分支`
+          : `已清理 ${cleaned} 个，失败 ${failed.length} 个: ${failed.join("; ")}`
+      );
+    } catch (err) {
+      const message = `清理失败: ${err && err.message ? err.message : String(err)}`;
       try {
-        await runLigongCli(["clean", job.taskId, "--force"]);
-        cleaned += 1;
-      } catch (err) {
-        failed.push(`${job.taskId}: ${err && err.message ? err.message : String(err)}`);
+        postCleanAllDone(false, message);
+      } catch {
+        // finally below makes one last attempt
+      }
+    } finally {
+      cleanAllInFlight = false;
+      if (!postedOpDone) {
+        try {
+          postToWebviews({
+            type: "opDone",
+            ok: false,
+            opKey: "cleanAll",
+            message: "清理全部流程异常终止",
+          });
+        } catch {
+          // No transport left to notify.
+        }
       }
     }
-    render();
-    postToWebviews({
-      type: "opDone",
-      ok: failed.length === 0,
-      opKey: "cleanAll",
-      message: failed.length === 0
-        ? `已清理全部 ${cleaned} 个待处理分支`
-        : `已清理 ${cleaned} 个，失败 ${failed.length} 个: ${failed.join("; ")}`,
-    });
   }
 
   function handleWebviewMessage(msg) {
@@ -322,7 +376,7 @@ function activate(context) {
         if (msg.taskId) executeWorktreeOpDirect("clean", msg.taskId);
         break;
       case "cleanAllWorktrees":
-        executeCleanAllWorktrees();
+        executeCleanAllWorktrees(msg.taskIds);
         break;
       case "stopJobDirect": {
         if (!msg.taskId) break;

@@ -536,6 +536,7 @@ function buildStudioHtml(nonce) {
   let toastTimer = null;
   const pendingConfirms = new Map();
   const busyJobOps = new Set();
+  let cleanAllPending = false;
 
   function fmtTok(n) {
     n = Math.max(0, Math.round(Number(n) || 0));
@@ -621,7 +622,16 @@ function buildStudioHtml(nonce) {
   });
 
   document.getElementById('cleanAllWtBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'cleanAllWorktrees' });
+    const btn = document.getElementById('cleanAllWtBtn');
+    if (!currentSnap || cleanAllPending) return;
+    const visiblePending = (currentSnap.recentJobs || [])
+      .filter((j) => j.hasPendingWorktree && !j.isRunning && j.status !== 'running')
+      .slice(0, 4);
+    const taskIds = visiblePending.map((j) => j.taskId);
+    if (taskIds.length === 0) return;
+    cleanAllPending = true;
+    btn.disabled = true;
+    vscode.postMessage({ type: 'cleanAllWorktrees', taskIds });
   });
 
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
@@ -1140,14 +1150,19 @@ function buildStudioHtml(nonce) {
     renderHeaderAndQueue(snap);
 
     // Pending Worktrees
-    const pending = (snap.recentJobs || []).filter((j) => j.hasPendingWorktree);
+    const pending = (snap.recentJobs || []).filter(
+      (j) => j.hasPendingWorktree && !j.isRunning && j.status !== 'running'
+    );
+    const visiblePending = pending.slice(0, 4);
     const wtCard = document.getElementById('wtCard');
-    document.getElementById('cleanAllWtBtn').classList.toggle('hidden', !(pending.length >= 2));
-    if (pending.length > 0) {
+    const cleanAllBtn = document.getElementById('cleanAllWtBtn');
+    cleanAllBtn.classList.toggle('hidden', !(visiblePending.length >= 2));
+    cleanAllBtn.disabled = cleanAllPending;
+    if (visiblePending.length > 0) {
       wtCard.classList.remove('hidden');
       document.getElementById('wtCount').textContent = String(pending.length);
       const wtList = document.getElementById('wtList');
-      wtList.innerHTML = pending.slice(0, 4).map((j) => \`
+      wtList.innerHTML = visiblePending.map((j) => \`
         <div class="row-item">
           <div class="row-main" data-progress="\${esc(j.progressFile)}">
             <div class="row-title"><span class="status-dot amber"></span><span class="mono">\${esc(j.branch)}</span></div>
@@ -1218,6 +1233,11 @@ function buildStudioHtml(nonce) {
       if (currentSnap) renderStatsBreakdown(currentSnap);
     } else if (msg.type === 'opDone') {
       if (msg.opKey) busyJobOps.delete(msg.opKey);
+      if (msg.opKey === 'cleanAll') {
+        cleanAllPending = false;
+        const cleanAllBtn = document.getElementById('cleanAllWtBtn');
+        if (cleanAllBtn) cleanAllBtn.disabled = false;
+      }
       showToast(msg.message, !msg.ok);
     }
   });

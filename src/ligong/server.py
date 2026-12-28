@@ -34,10 +34,10 @@ from .config import (
 from .engine import run_process
 from .events import _ingest_stream_line, _parse_qoder_output, _summarize_assistant_event
 from .git_ops import (
+    capture_repo_baseline,
     claim_worktree,
     direct_baseline,
     finish_review,
-    get_head_commit,
     merge_worktree_branch,
     resolve_managed_repo_dir,
     review_worktree,
@@ -60,6 +60,9 @@ from .git_ops import (
 )
 from .git_ops import (
     sanitize_slug as _sanitize_slug,
+)
+from .git_ops import (
+    try_auto_clean_empty_worktree as _try_auto_clean_empty_worktree,
 )
 from .jobs import (
     append_progress_footer,
@@ -216,31 +219,25 @@ async def _finalize_worktree_state(
         status == "completed"
         and managed
         and not record.read_only
+        and record.worktree_created_here
         and record.worktree_path
         and record.branch
-        and not record.worktree_reused
         and not (record.git_status or "").strip()
-        and record.base_commit
     ):
         try:
-            current_head = await get_head_commit(record.worktree_path)
-        except Exception:  # noqa: BLE001 - unknown HEAD must not risk auto-cleanup
-            current_head = None
-        if current_head == record.base_commit:
-            try:
-                removed = await _remove_worktree(
-                    repo_dir=record.repo_dir,
-                    worktree_path=record.worktree_path,
-                    branch=record.branch,
-                    delete_branch=True,
-                    force=True,
-                    task_id=record.task_id,
-                )
-            except Exception:  # noqa: BLE001 - cleanup failure must not fail the task
-                removed = None
-            if isinstance(removed, dict) and removed.get("ok"):
+            cleaned = await _try_auto_clean_empty_worktree(
+                record.repo_dir,
+                record.worktree_path,
+                record.branch,
+                record.task_id,
+            )
+        except Exception:  # noqa: BLE001 - cleanup failure must not fail the task
+            cleaned = None
+        if isinstance(cleaned, dict):
+            if cleaned.get("worktree_removed"):
                 record.worktree_auto_cleaned = True
                 record.worktree_path = None
+            if cleaned.get("branch_deleted"):
                 record.branch = None
     if (
         record.worktree_path
@@ -298,6 +295,7 @@ async def _execute_task(
         start_tree: str | None = None
         incremental_diff = False
         baseline_ready = False
+        cumulative_base: str | None = None
         try:
             job_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             backend_impl = get_backend(record.backend)
@@ -320,6 +318,7 @@ async def _execute_task(
                     managed = True
                     record.worktree_reused = not record.worktree_path
                     record.base_commit = owner["base"]
+                    cumulative_base = owner.get("base_tree") or owner["base"]
                     record.repo_dir, record.worktree_path, record.branch = (
                         owner["repo"],
                         owner["path"],
@@ -376,7 +375,11 @@ async def _execute_task(
             if baseline_ready:
                 review = await snapshot(record.worktree_path) if managed else None
                 record.review_tree = review["tree"] if review else None
-                diff_base = start_tree if managed and incremental_diff else record.base_commit
+                diff_base = (
+                    start_tree
+                    if managed and incremental_diff
+                    else (cumulative_base or record.base_commit)
+                )
                 record.git_status, record.git_diff_stat, record.git_diff = await _collect_git_changes(
                     record.exec_cwd,
                     max_diff_chars=max_diff_chars,
@@ -411,6 +414,7 @@ async def _prepare_task_record(
     output_dir: str | None = None,
     detached: bool = False,
     summary: str | None = None,
+    baseline: dict[str, Any] | None = None,
 ) -> TaskRecord:
     check_recursion_guard()
     if not isinstance(permission_mode, str) or permission_mode not in VALID_PERMISSION_MODES:
@@ -438,6 +442,7 @@ async def _prepare_task_record(
     exec_cwd = str(cwd_path)
     worktree_path: str | None = None
     branch: str | None = None
+    worktree_created_here = False
 
     if use_worktree and not read_only:
         repo_root = await _get_git_toplevel(str(cwd_path))
@@ -446,8 +451,13 @@ async def _prepare_task_record(
                 "Git worktree unavailable. Use --no-worktree explicitly for direct writes or --read-only for review."
             )
         worktree_path, branch = await _create_worktree(
-            repo_root, resolved_task_id, worktree_name=worktree_name, require_review=True
+            repo_root,
+            resolved_task_id,
+            worktree_name=worktree_name,
+            require_review=True,
+            baseline=baseline,
         )
+        worktree_created_here = True
         exec_cwd = worktree_path
 
     job_dir = get_job_dir(resolved_task_id)
@@ -466,6 +476,7 @@ async def _prepare_task_record(
         output_dir=str(Path(output_dir).expanduser().resolve()) if output_dir else None,
         detached=detached,
         summary=summary.strip() if summary and summary.strip() else None,
+        worktree_created_here=worktree_created_here,
         job_dir=str(job_dir),
         progress_file=str(job_dir / "progress.md"),
         events_file=str(job_dir / "events.jsonl"),
@@ -641,6 +652,8 @@ async def run_qoder_batch(
     if not isinstance(tasks, list) or not tasks:
         return {"ok": False, "status": "error", "error": "tasks must be a non-empty list"}
 
+    baselines: dict[str, dict[str, Any]] = {}
+    baseline_errors: dict[str, str] = {}
     prepared: list[dict[str, Any]] = []
     for idx, item in enumerate(tasks):
         if not isinstance(item, dict):
@@ -672,6 +685,24 @@ async def run_qoder_batch(
             rec_permission_mode = "bypass_permissions" if raw_perm is None else raw_perm
             raw_backend = item.get("backend")
             rec_backend = backend if raw_backend is None else raw_backend
+            baseline = None
+            if use_wt and not (read_only or bool(item.get("read_only"))):
+                cwd_path = await asyncio.to_thread(
+                    lambda path=task_cwd: Path(path).expanduser().resolve()
+                )
+                if await asyncio.to_thread(cwd_path.is_dir):
+                    root = await _get_git_toplevel(str(cwd_path))
+                    if root:
+                        canonical = str(Path(root).resolve())
+                        if canonical in baseline_errors:
+                            raise ValueError(baseline_errors[canonical])
+                        if canonical not in baselines:
+                            try:
+                                baselines[canonical] = await capture_repo_baseline(canonical)
+                            except Exception as exc:
+                                baseline_errors[canonical] = str(exc)
+                                raise ValueError(str(exc)) from exc
+                        baseline = baselines.get(canonical)
             record = await _prepare_task_record(
                 prompt,
                 task_cwd,
@@ -684,6 +715,7 @@ async def run_qoder_batch(
                 read_only=read_only or bool(item.get("read_only")),
                 output_dir=item.get("output_dir"),
                 summary=item.get("summary"),
+                baseline=baseline,
             )
         except Exception as exc:  # noqa: BLE001 - surface per-item failure without aborting the batch
             prepared.append({"name": name, "record": None, "error": str(exc)})
@@ -782,6 +814,7 @@ async def run_qoder_batch(
         if e.get("record")
         and e["record"].worktree_path
         and not e["record"].worktree_auto_cleaned
+        and e["record"].status not in ("running", "queued")
     ]
     if pending_worktrees:
         result["pending_worktrees"] = pending_worktrees

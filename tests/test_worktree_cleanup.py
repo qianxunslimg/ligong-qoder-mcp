@@ -292,7 +292,9 @@ class WorktreeAutoCleanupTests(unittest.IsolatedAsyncioTestCase):
                     return "completed"
 
                 with mock.patch.object(
-                    server, "_remove_worktree", mock.AsyncMock(side_effect=RuntimeError("boom"))
+                    server,
+                    "_try_auto_clean_empty_worktree",
+                    mock.AsyncMock(side_effect=RuntimeError("boom")),
                 ):
                     await _execute(record, _fake)
 

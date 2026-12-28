@@ -88,6 +88,7 @@ class TaskRecord:
     backend: str = "qoder"
     permission_mode: str = "bypass_permissions"
     worktree_reused: bool = False
+    worktree_created_here: bool = False
     worktree_auto_cleaned: bool = False
     next_action: str | None = None
     _active_tool_ids: set[str] = field(default_factory=set, repr=False)

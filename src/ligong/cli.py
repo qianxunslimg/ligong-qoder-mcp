@@ -46,6 +46,8 @@ from .config import (
     upsert_path_rule,
 )
 from .git_ops import (
+    capture_repo_baseline,
+    get_git_toplevel,
     merge_worktree_branch,
     remove_worktree,
     resolve_managed_repo_dir,
@@ -724,19 +726,28 @@ async def _run_one_batch_item(
         item_backend = args.backend if raw_backend is None else raw_backend
         if item_backend is None:
             item_backend = _resolve_rule_backend(None, cwd)
-        record = await _prepare_task_record(
-            prompt,
-            cwd,
-            use_worktree=use_wt,
-            read_only=args.read_only or bool(item.get("read_only")),
-            output_dir=item.get("output_dir"),
-            worktree_name=wt_name,
-            model=model,
-            reasoning_effort=effort,
-            permission_mode=perm_mode,
-            backend=item_backend,
-            summary=item.get("summary"),
-        )
+        baseline = None
+        if use_wt and not (args.read_only or bool(item.get("read_only"))):
+            item_root = getattr(args, "_worktree_item_roots", {}).get(idx)
+            if item_root:
+                baseline_errors = getattr(args, "_worktree_baseline_errors", {})
+                if item_root in baseline_errors:
+                    raise ValueError(baseline_errors[item_root])
+                baseline = getattr(args, "_worktree_baselines", {}).get(item_root)
+        prepare_kwargs: dict[str, Any] = {
+            "use_worktree": use_wt,
+            "read_only": args.read_only or bool(item.get("read_only")),
+            "output_dir": item.get("output_dir"),
+            "worktree_name": wt_name,
+            "model": model,
+            "reasoning_effort": effort,
+            "permission_mode": perm_mode,
+            "backend": item_backend,
+            "summary": item.get("summary"),
+        }
+        if baseline is not None:
+            prepare_kwargs["baseline"] = baseline
+        record = await _prepare_task_record(prompt, cwd, **prepare_kwargs)
         record.is_batch = True
         await _execute_task(
             record,
@@ -776,6 +787,43 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
     started = time.time()
     limit = int(args.concurrency)
     sem = asyncio.Semaphore(limit) if limit > 0 else asyncio.Semaphore(len(items))
+
+    item_roots: dict[int, str] = {}
+    baselines: dict[str, dict[str, Any]] = {}
+    baseline_errors: dict[str, str] = {}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        if not str(item.get("prompt") or "").strip():
+            continue
+        if not bool(item.get("use_worktree", not args.no_worktree)):
+            continue
+        if args.read_only or bool(item.get("read_only")):
+            continue
+        task_cwd = str(item.get("cwd") or args.cwd)
+        try:
+            cwd_path = await asyncio.to_thread(
+                lambda path=task_cwd: Path(path).expanduser().resolve()
+            )
+            if not await asyncio.to_thread(cwd_path.is_dir):
+                continue
+            root = await get_git_toplevel(str(cwd_path))
+        except Exception:  # noqa: BLE001 - item preparation reports the real error
+            root = None
+        if not root:
+            continue
+        canonical = str(Path(root).resolve())
+        item_roots[idx] = canonical
+        if canonical in baselines or canonical in baseline_errors:
+            continue
+        try:
+            baselines[canonical] = await capture_repo_baseline(canonical)
+        except Exception as exc:  # noqa: BLE001 - surface at the item level
+            baseline_errors[canonical] = str(exc)
+    args._worktree_item_roots = item_roots
+    args._worktree_baselines = baselines
+    args._worktree_baseline_errors = baseline_errors
+
     results = await asyncio.gather(
         *[_run_one_batch_item(item, idx, args.cwd, args, sem) for idx, item in enumerate(items)],
         return_exceptions=True,
@@ -829,6 +877,7 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         and item.get("task_id")
         and item.get("worktree_path")
         and not item.get("worktree_auto_cleaned")
+        and item.get("status") not in ("running", "queued")
     ]
     if pending_worktrees:
         batch_payload["pending_worktrees"] = pending_worktrees
