@@ -245,6 +245,37 @@ function activate(context) {
     }
   }
 
+  async function executeCleanAllWorktrees() {
+    const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
+    const pending = snap.recentJobs.filter((j) => j.hasPendingWorktree);
+    if (pending.length === 0) return;
+    const choice = await vscode.window.showWarningMessage(
+      `确认强制清理全部 ${pending.length} 个待处理分支与 worktree？`,
+      { modal: true },
+      "全部清理"
+    );
+    if (choice !== "全部清理") return;
+    let cleaned = 0;
+    const failed = [];
+    for (const job of pending) {
+      try {
+        await runLigongCli(["clean", job.taskId, "--force"]);
+        cleaned += 1;
+      } catch (err) {
+        failed.push(`${job.taskId}: ${err && err.message ? err.message : String(err)}`);
+      }
+    }
+    render();
+    postToWebviews({
+      type: "opDone",
+      ok: failed.length === 0,
+      opKey: "cleanAll",
+      message: failed.length === 0
+        ? `已清理全部 ${cleaned} 个待处理分支`
+        : `已清理 ${cleaned} 个，失败 ${failed.length} 个: ${failed.join("; ")}`,
+    });
+  }
+
   function handleWebviewMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
@@ -289,6 +320,9 @@ function activate(context) {
         break;
       case "cleanJobDirect":
         if (msg.taskId) executeWorktreeOpDirect("clean", msg.taskId);
+        break;
+      case "cleanAllWorktrees":
+        executeCleanAllWorktrees();
         break;
       case "stopJobDirect": {
         if (!msg.taskId) break;

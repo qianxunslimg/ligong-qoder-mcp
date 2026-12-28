@@ -264,6 +264,7 @@ function buildStudioHtml(nonce) {
   }
   .sec-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .sec-meta.live { color: #34d399; font-weight: 500; }
+  .wt-head-actions { display: inline-flex; align-items: center; gap: 6px; }
 
   .ghost-btn {
     cursor: pointer; border: 1px solid var(--border);
@@ -466,7 +467,10 @@ function buildStudioHtml(nonce) {
     <div class="panel hidden" id="wtCard">
       <div class="sec-head">
         <span class="sec-title">待处理分支</span>
-        <span class="sec-meta" id="wtCount">0</span>
+        <span class="wt-head-actions">
+          <span class="sec-meta" id="wtCount">0</span>
+          <button class="ghost-btn hidden" id="cleanAllWtBtn">全部清理</button>
+        </span>
       </div>
       <div class="list" id="wtList"></div>
     </div>
@@ -614,6 +618,10 @@ function buildStudioHtml(nonce) {
       renderJobViews(currentSnap);
     }
     vscode.postMessage({ type: 'setProfile', profile: target });
+  });
+
+  document.getElementById('cleanAllWtBtn').addEventListener('click', () => {
+    vscode.postMessage({ type: 'cleanAllWorktrees' });
   });
 
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
@@ -1134,6 +1142,7 @@ function buildStudioHtml(nonce) {
     // Pending Worktrees
     const pending = (snap.recentJobs || []).filter((j) => j.hasPendingWorktree);
     const wtCard = document.getElementById('wtCard');
+    document.getElementById('cleanAllWtBtn').classList.toggle('hidden', !(pending.length >= 2));
     if (pending.length > 0) {
       wtCard.classList.remove('hidden');
       document.getElementById('wtCount').textContent = String(pending.length);

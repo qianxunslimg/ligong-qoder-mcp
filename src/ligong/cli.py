@@ -90,6 +90,7 @@ from .stats import (
     summarize_codex_sessions,
     summarize_ligong_stats,
 )
+from .tasks import build_pending_worktrees_hint
 
 _EMPTY_STR_DROP_KEYS = frozenset({"stderr", "git_status", "git_diff_stat", "git_diff"})
 _ZERO_NOISE_DROP_KEYS = frozenset({"idle_seconds", "preexisting_files_excluded"})
@@ -820,6 +821,18 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
     if batch_offload:
         batch_payload["offload_hint"] = batch_offload["offload_hint"]
         batch_payload["offload"] = batch_offload
+
+    pending_worktrees = [
+        str(item["task_id"])
+        for item in formatted
+        if isinstance(item, dict)
+        and item.get("task_id")
+        and item.get("worktree_path")
+        and not item.get("worktree_auto_cleaned")
+    ]
+    if pending_worktrees:
+        batch_payload["pending_worktrees"] = pending_worktrees
+        batch_payload["cleanup_hint"] = build_pending_worktrees_hint(pending_worktrees)
 
     _print_task_json(
         batch_payload,
