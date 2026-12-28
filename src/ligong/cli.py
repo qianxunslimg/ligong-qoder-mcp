@@ -1362,12 +1362,20 @@ def build_parser() -> argparse.ArgumentParser:
     review = sub.add_parser("review", help="Refresh the merge snapshot and show the full diff without a model call.")
     review.add_argument("task_id", help="Finished task that owns the worktree.")
 
-    p_merge = sub.add_parser("merge", help="Commit worktree changes, merge branch into main repo, and clean up.")
+    p_merge = sub.add_parser(
+        "merge",
+        help="Apply worktree changes into the target working tree (no commit unless -m) and clean up.",
+    )
     p_merge.add_argument("task_id", nargs="?", default=None, help="Task ID (e.g. q-1a2b3c4d) to resolve repo/worktree/branch automatically.")
     p_merge.add_argument("--repo", default=None, help="Path to main git repository (legacy explicit mode).")
     p_merge.add_argument("--worktree", default=None, help="Path to the task worktree (legacy explicit mode).")
     p_merge.add_argument("--branch", default=None, help="Branch name created for the task (legacy explicit mode).")
-    p_merge.add_argument("-m", "--message", default=None, help="Commit / merge message.")
+    p_merge.add_argument(
+        "-m",
+        "--message",
+        default=None,
+        help="Create one explicit commit with this message (default: land into working tree without auto-commit).",
+    )
     p_merge.add_argument("--no-cleanup", action="store_true", help="Keep worktree and branch after merge.")
 
     # ligong clean

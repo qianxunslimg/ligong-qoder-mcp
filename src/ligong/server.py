@@ -879,7 +879,7 @@ async def merge_qoder_worktree(
     commit_message: str | None = None,
     cleanup: bool = True,
 ) -> dict[str, Any]:
-    """Commit a Qoder task's worktree changes and merge its branch into the main branch."""
+    """Apply a Qoder task's worktree changes to the target repo; commit only when commit_message is given."""
     record = _TASKS.get(task_id)
     if not record:
         return {"ok": False, "conflict": False, "error": f"Unknown task_id: {task_id}"}

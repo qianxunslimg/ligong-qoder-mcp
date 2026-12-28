@@ -105,6 +105,7 @@ _REVIEW_RULES = """
 - **Global Switch, Profile & Model**: run `ligong off` / `ligong on` / `ligong mode [heavy|balanced|eco]` whenever the user asks to pause, resume, or adjust delegation intensity, or `ligong model <name> [-e <effort>] [-b qoder|codex]` when asked to switch Ligong's default worker model.
 - Use `--read-only` for reviews. For a persistent report, pass `--output-dir` with a dedicated empty directory outside the repository. Sandbox temp files expire.
 - Wait for the current writer before reusing a worktree. After manual edits or an interrupted run, use `ligong review <task_id>` or `review_qoder_worktree` and inspect the refreshed diff before merging.
+- `ligong merge <task_id>` lands changes into the working tree without auto-commit (pass `-m "<message>"` to create one explicit commit instead).
 - Reserve `ligong stop <task_id> --force` for an unresponsive detached job. A `stopping` response still requires confirmation.
 """
 

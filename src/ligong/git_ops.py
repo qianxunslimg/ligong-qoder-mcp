@@ -46,11 +46,57 @@ async def run_simple_cmd(
     )
 
 
+async def run_simple_cmd_bytes(
+    cmd: list[str],
+    cwd: str | None = None,
+    timeout: float = 30.0,
+    *,
+    stdin: bytes | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[int, bytes, bytes]:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        if stdin is not None:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(stdin), timeout=timeout)
+        else:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.communicate()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return -1, b"", f"Command timed out after {timeout}s: {cmd[0]}".encode()
+    return (
+        proc.returncode if proc.returncode is not None else -1,
+        stdout_b,
+        stderr_b,
+    )
+
+
 async def _git(cwd: str, *args: str, **kwargs: Any) -> str:
     rc, out, err = await run_simple_cmd(["git", *args], cwd=cwd, **kwargs)
     if rc:
         raise RuntimeError(err.strip() or out.strip() or f"git {args[0]} failed ({rc})")
     return out.removesuffix("\n")
+
+
+async def _git_bytes(cwd: str, *args: str, timeout: float = 30.0) -> bytes:
+    rc, out, err = await run_simple_cmd_bytes(["git", *args], cwd=cwd, timeout=timeout)
+    if rc:
+        raise RuntimeError(
+            err.decode("utf-8", errors="replace").strip()
+            or out.decode("utf-8", errors="replace").strip()
+            or f"git {args[0]} failed ({rc})"
+        )
+    return out
 
 
 async def get_git_toplevel(path: str) -> str | None:
@@ -415,7 +461,14 @@ async def merge_worktree_branch(
     *,
     task_id: str | None = None,
 ) -> dict[str, Any]:
-    result: dict[str, Any] = {"ok": False, "conflict": False, "branch": branch}
+    result: dict[str, Any] = {
+        "ok": False,
+        "conflict": False,
+        "branch": branch,
+        "applied": False,
+        "committed": False,
+        "worktree_committed": False,
+    }
     try:
         async with _worktree_lock(worktree_path):
             info = await _identity(repo_dir, worktree_path, branch)
@@ -426,9 +479,9 @@ async def merge_worktree_branch(
                 raise ValueError(
                     "No review snapshot. Run ligong review <task_id> and inspect the diff before merging."
                 )
-            if await _git(repo, "symbolic-ref", "--quiet", "HEAD") != info["target"]:
-                raise ValueError(f"Target branch changed. Expected {info['target']}")
-            target_head = await _git(repo, "rev-parse", "HEAD")
+            expected_branch = info.get("original_branch", info.get("target"))
+            if await _git(repo, "symbolic-ref", "--quiet", "HEAD") != expected_branch:
+                raise ValueError(f"Target branch changed. Expected {expected_branch}")
             admin = Path(await _git(repo, "rev-parse", "--absolute-git-dir"))
             if any(
                 (admin / marker).exists()
@@ -441,55 +494,68 @@ async def merge_worktree_branch(
                 )
             ):
                 raise ValueError("Target repository already has a Git operation in progress")
-            if await _git(repo, "status", "--porcelain", "--untracked-files=all"):
+            explicit_commit = bool(commit_message and commit_message.strip())
+            if explicit_commit and await _git(
+                repo, "status", "--porcelain", "--untracked-files=all"
+            ):
                 raise ValueError("Main repository has uncommitted changes")
             await _git(repo, "merge-base", "--is-ancestor", info["base"], "HEAD")
             await _git(wt, "merge-base", "--is-ancestor", info["base"], "HEAD")
             current = await snapshot(wt)
             if info.get("review", current) != current:
                 raise ValueError("Worktree changed since review. Re-run the review before merging.")
-            dirty = bool(await _git(wt, "status", "--porcelain", "--untracked-files=all"))
-            if dirty:
-                await _git(wt, "add", "-A")
-                if await _git(wt, "write-tree") != current["tree"]:
-                    raise ValueError("Changes during staging. Review the worktree again.")
-                await _git(wt, "commit", "-m", commit_message or f"feat(qoder): apply {branch}")
-            head = await _git(wt, "rev-parse", "HEAD")
-            if await _git(wt, "rev-parse", f"{head}^{{tree}}") != current["tree"]:
-                raise ValueError("Committed tree differs from the reviewed snapshot")
-            # A conflict may be retried after resolving it in the target repository.
-            if dirty:
-                await finish_review(wt, info["task_id"], {"head": head, "tree": current["tree"]})
-            # A slow pre-commit hook can leave enough time for another checkout or merge.
-            if (
-                await _git(repo, "symbolic-ref", "--quiet", "HEAD") != info["target"]
-                or await _git(repo, "rev-parse", "HEAD") != target_head
-                or await _git(repo, "status", "--porcelain", "--untracked-files=all")
-            ):
-                raise ValueError("Target repository changed while preparing the merge")
-            try:
-                merged = await _git(
-                    repo,
-                    "merge",
-                    "--no-ff",
-                    "-m",
-                    commit_message or f"feat(qoder): merge {branch}",
-                    head,
-                    timeout=60.0,
+            patch = await _git_bytes(wt, "diff", "--binary", info["base"], current["tree"])
+            if not patch:
+                result.update(
+                    ok=True,
+                    conflict=False,
+                    applied=False,
+                    committed=False,
+                    worktree_committed=False,
                 )
-            except RuntimeError:
-                merge_head = admin / "MERGE_HEAD"
-                if merge_head.exists() and merge_head.read_text().strip() == head:
+            else:
+                if await _git(repo, "symbolic-ref", "--quiet", "HEAD") != expected_branch:
+                    raise ValueError(f"Target branch changed. Expected {expected_branch}")
+                apply_flags = ["--index"] if explicit_commit else []
+                rc, _, err = await run_simple_cmd_bytes(
+                    ["git", "apply", "--check", *apply_flags], cwd=repo, stdin=patch
+                )
+                if rc:
                     result["conflict"] = True
-                    rc, _, err = await run_simple_cmd(["git", "merge", "--abort"], cwd=repo)
-                    result["aborted"] = rc == 0 and not (admin / "MERGE_HEAD").exists()
-                    if not result["aborted"]:
-                        result["abort_error"] = err.strip() or "Git merge remains in progress"
-                raise
-            result.update(ok=True, worktree_committed=dirty, merge_output=merged, merged_commit=head)
+                    raise ValueError(
+                        err.decode("utf-8", errors="replace").strip()
+                        or "Patch conflicts with the target working tree"
+                    )
+                rc, _, err = await run_simple_cmd_bytes(
+                    ["git", "apply", *apply_flags], cwd=repo, stdin=patch
+                )
+                if rc:
+                    raise RuntimeError(
+                        err.decode("utf-8", errors="replace").strip()
+                        or f"git apply failed ({rc})"
+                    )
+                if explicit_commit:
+                    await _git(repo, "commit", "-m", commit_message or "")
+                    merged_commit = await _git(repo, "rev-parse", "HEAD")
+                    result.update(
+                        ok=True,
+                        conflict=False,
+                        applied=True,
+                        committed=True,
+                        worktree_committed=True,
+                        merged_commit=merged_commit,
+                    )
+                else:
+                    result.update(
+                        ok=True,
+                        conflict=False,
+                        applied=True,
+                        committed=False,
+                        worktree_committed=False,
+                    )
             if cleanup:
                 try:
-                    removed = await _remove_locked(repo, wt, branch, True, False, info["task_id"])
+                    removed = await _remove_locked(repo, wt, branch, True, True, info["task_id"])
                     result["worktree_removed"] = removed.get("worktree_removed", False)
                     result["branch_deleted"] = removed.get("branch_deleted", False)
                     if not removed["ok"]:
