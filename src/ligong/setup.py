@@ -102,7 +102,8 @@ _PROFILE_SPECS: dict[str, dict[str, str]] = {
 }
 
 _REVIEW_RULES = """
-- **Global Switch, Profile & Model**: run `ligong off` / `ligong on` / `ligong mode [heavy|balanced|eco]` whenever the user asks to pause, resume, or adjust delegation intensity, or `ligong model <name> [-e <effort>] [-b qoder|codex]` when asked to switch Ligong's default worker model.
+- **Global Switch, Profile & Model**: run `ligong off` / `ligong on` / `ligong mode [heavy|balanced|eco]` whenever the user asks to pause, resume, or adjust delegation intensity, or `ligong session off` / `ligong session on` when asked to disable/resume Ligong for the current chat session only, or `ligong model <name> [-e <effort>] [-b qoder|codex]` when asked to switch Ligong's default worker model.
+- **Strict Acceptance Review (NEVER Blind-Merge)**: never approve or merge solely from `git_diff_stat` or worker self-claims — whenever stdout diff is omitted or truncated (`ligong batch` or `git_diff_truncated`), inspect actual code hunks via `ligong review <task_id>` (or `git diff` right after `ligong merge`) to verify file scope, edge-case logic, and real test output; send regressions back via `-r <session_id>` or fix before claiming completion.
 - Use `--read-only` for reviews. For a persistent report, pass `--output-dir` with a dedicated empty directory outside the repository. Sandbox temp files expire.
 - Wait for the current writer before reusing a worktree. After manual edits or an interrupted run, use `ligong review <task_id>` or `review_qoder_worktree` and inspect the refreshed diff before merging.
 - `ligong merge <task_id>` lands changes into the working tree without auto-commit (pass `-m "<message>"` to create one explicit commit instead).
@@ -250,7 +251,7 @@ PAUSED_RULE = """\
 
 - **Global Auto-Delegation is OFF** (`ligong off`): handle coding, code reviews, analysis, and subagents directly on the primary Brain for maximum speed.
 - Do **NOT** automatically invoke `ligong` unless the user explicitly asks to use `ligong` / `qoder` in their prompt.
-- **Global Switch**: if the user asks to re-enable or adjust global Ligong delegation, run `ligong on` or `ligong mode [heavy|balanced|eco]`.
+- **Global Switch**: if the user asks to re-enable or adjust global Ligong delegation, run `ligong on` or `ligong mode [heavy|balanced|eco]` (or `ligong session off` / `ligong session on` for the current chat session only).
 """
 
 PAUSED_ANTIGRAVITY_SKILL = """\

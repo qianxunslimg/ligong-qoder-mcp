@@ -43,6 +43,9 @@ from .cli_admin import (
     cmd_rules as _cmd_rules,
 )
 from .cli_admin import (
+    cmd_session as _cmd_session,
+)
+from .cli_admin import (
     cmd_setup as _cmd_setup,
 )
 from .cli_admin import (
@@ -76,8 +79,10 @@ from .config import (
     _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
+    is_session_disabled,
     match_path_rule,
     qoder_version_warning,
+    resolve_current_session_id,
     trace_enabled,
 )
 from .git_ops import (
@@ -113,8 +118,11 @@ from .server import (
 from .setup import get_global_mode
 from .stats import (
     format_offload_summary,
+    read_antigravity_turn_info,
     read_antigravity_turn_tokens,
+    record_batch_offload,
 )
+from .stats import read_antigravity_turn_tokens as _default_read_antigravity_turn_tokens
 from .tasks import build_pending_worktrees_hint
 
 
@@ -220,6 +228,20 @@ async def _cmd_start(args: argparse.Namespace) -> int:
     if not cwd_path.is_dir():
         _print_json({"ok": False, "error": f"Working directory does not exist: {cwd_path}"})
         return 2
+
+    if not os.environ.get("LIGONG_ACTIVE_WORKER"):
+        sid = resolve_current_session_id()
+        if sid and is_session_disabled(sid):
+            _print_json(
+                {
+                    "ok": False,
+                    "error": (
+                        f"[Ligong Policy · Session Off] Ligong is muted for current session '{sid}' "
+                        "(run 'ligong session on' to resume). Handle directly on Brain."
+                    ),
+                }
+            )
+            return 2
 
     routing_cwd = resolve_managed_repo_dir(str(cwd_path))
     path_rule = match_path_rule(routing_cwd)
@@ -785,15 +807,29 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
         "duration_seconds": round(time.time() - started, 2),
         "results": formatted,
     }
+    if read_antigravity_turn_tokens is not _default_read_antigravity_turn_tokens:
+        batch_brain_tokens = read_antigravity_turn_tokens(since_ts=started)
+        batch_turn_anchor = None
+    else:
+        batch_brain_tokens, batch_turn_anchor = read_antigravity_turn_info(since_ts=started)
     batch_offload = format_offload_summary(
         total_worker_est,
         total_boundary_est,
         source="batch_aggregate",
-        brain_turn_tokens=read_antigravity_turn_tokens(since_ts=started),
+        brain_turn_tokens=batch_brain_tokens,
     )
     if batch_offload:
         batch_payload["offload_hint"] = batch_offload["offload_hint"]
         batch_payload["offload"] = batch_offload
+        batch_task_ids = [
+            str(item["task_id"])
+            for item in formatted
+            if isinstance(item, dict) and item.get("task_id")
+        ]
+        try:
+            record_batch_offload(batch_task_ids, batch_offload, turn_anchor=batch_turn_anchor)
+        except OSError:
+            pass
 
     pending_worktrees = [
         str(item["task_id"])
@@ -1317,6 +1353,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_rules_remove = rules_sub.add_parser("remove", help="Remove a directory routing rule.")
     p_rules_remove.add_argument("path", help="Rule path or directory name to remove.")
 
+    # ligong session (per-conversation mute)
+    p_session = sub.add_parser(
+        "session",
+        help="Mute or resume Ligong for the current conversation/session only (`status` / `off` / `on` / `list`).",
+    )
+    p_session.add_argument(
+        "session_action",
+        nargs="?",
+        choices=["status", "off", "on", "list"],
+        default="status",
+        help="Session action (default: status).",
+    )
+    p_session.add_argument("--id", default=None, help="Explicit conversation/session ID.")
+    p_session.add_argument("--all", action="store_true", help="Clear all muted sessions (with `on`).")
+
     # ligong on / off / mode (global switch)
     p_on = sub.add_parser(
         "on",
@@ -1385,6 +1436,7 @@ def main(argv: list[str] | None = None) -> None:
         "stats": _cmd_stats,
         "setup": _cmd_setup,
         "rules": _cmd_rules,
+        "session": _cmd_session,
         "on": _cmd_on,
         "off": _cmd_off,
         "mode": _cmd_mode,

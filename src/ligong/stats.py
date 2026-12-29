@@ -80,19 +80,19 @@ COLD_START_ESTIMATED_FRESH_INPUT_TOKENS = 3500
 TOKENS_PER_WORKER_TOOL_CALL = 650
 
 
-def read_antigravity_turn_tokens(
+def read_antigravity_turn_info(
     *,
     conversation_id: str | None = None,
     app_data_dir: Path | None = None,
     since_ts: float | None = None,
-) -> int | None:
-    """Read fresh (non-cached input + output) Brain tokens spent in the active Antigravity task turn.
+) -> tuple[int | None, str | None]:
+    """Read fresh (non-cached input + output) Brain tokens and opaque turn anchor for the active turn.
 
     Uses `ANTIGRAVITY_CONVERSATION_ID` and `ANTIGRAVITY_APP_DATA_DIR` set by Antigravity so concurrent
     windows never cross-talk.
-    - When `since_ts` (the task/batch start epoch) is provided, only explicit user messages created
-      *at or before* `since_ts` reset the turn anchor — preventing mid-run status check messages from
-      wiping out the initiating turn's token expenditure.
+    - When `since_ts` (the task/batch start epoch) is provided, anchors to the last explicit user
+      message at or before `since_ts` and stops once a *subsequent* explicit user message arrives,
+      preventing unrelated later conversations during long background runs from polluting this turn.
     - Discounts prefix-cache expiration cold-start spikes: after a long idle break in an existing
       multi-turn session, the host's first `PLANNER_RESPONSE` may re-ingest 100k–500k historical
       session context with `cache_read_tokens == 0`. That sunk session history is replaced with a
@@ -100,25 +100,27 @@ def read_antigravity_turn_tokens(
       cache expiration does not distort the current turn's delegation saving ratio.
     """
     if os.environ.get("LIGONG_DISABLE_BRAIN_CONTEXT") == "1":
-        return None
+        return None, None
     conv_id = (
         conversation_id
         if conversation_id is not None
         else os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     )
     if not conv_id:
-        return None
+        return None, None
     base_dir = app_data_dir
     if base_dir is None:
         env_app = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
         base_dir = Path(env_app).expanduser() if env_app else Path.home() / ".gemini" / "antigravity"
     transcript = base_dir / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
     if not transcript.is_file():
-        return None
+        return None, None
 
     turn_tokens = 0
     prior_planner_steps = 0
     max_seen_context = 0
+    anchor_user_ts: float | None = None
+    user_turns_seen = 0
     try:
         with transcript.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -133,8 +135,11 @@ def read_antigravity_turn_tokens(
                     continue
                 if obj.get("source") == "USER_EXPLICIT" and obj.get("type") == "USER_INPUT":
                     step_ts = _parse_iso_epoch(obj.get("created_at"))
-                    if since_ts is None or step_ts is None or step_ts <= since_ts + 0.5:
-                        turn_tokens = 0
+                    if since_ts is not None and step_ts is not None and step_ts > since_ts + 0.5:
+                        break
+                    turn_tokens = 0
+                    anchor_user_ts = step_ts
+                    user_turns_seen += 1
                 elif obj.get("type") == "PLANNER_RESPONSE":
                     raw_inp = obj.get("input_tokens")
                     raw_out = obj.get("output_tokens")
@@ -157,8 +162,30 @@ def read_antigravity_turn_tokens(
                     prior_planner_steps += 1
                     max_seen_context = max(max_seen_context, inp + cache)
     except OSError:
-        return None
-    return turn_tokens if turn_tokens > 0 else None
+        return None, None
+    if turn_tokens <= 0:
+        return None, None
+    anchor = (
+        f"{conv_id}:{round(anchor_user_ts)}"
+        if anchor_user_ts is not None
+        else f"{conv_id}:u{user_turns_seen}"
+    )
+    return turn_tokens, anchor
+
+
+def read_antigravity_turn_tokens(
+    *,
+    conversation_id: str | None = None,
+    app_data_dir: Path | None = None,
+    since_ts: float | None = None,
+) -> int | None:
+    """Read fresh (non-cached input + output) Brain tokens spent in the active Antigravity task turn."""
+    tokens, _ = read_antigravity_turn_info(
+        conversation_id=conversation_id,
+        app_data_dir=app_data_dir,
+        since_ts=since_ts,
+    )
+    return tokens
 
 
 # Conservative estimate of Brain fresh tokens spent *after* ligong exits
@@ -290,6 +317,94 @@ def record_task_stats(entry: dict[str, Any], stats_file: Path | None = None) -> 
     data.setdefault("timestamp", time.time())
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def record_batch_offload(
+    task_ids: list[str],
+    batch_offload: dict[str, Any],
+    *,
+    turn_anchor: str | None = None,
+    stats_file: Path | None = None,
+) -> int:
+    """Attach whole-batch Brain-measured saving metrics onto a completed batch's stats.jsonl rows.
+
+    Each shard receives its proportional share of the single Brain turn cost (`brain_turn_share_tokens`)
+    plus the shared `turn_anchor` so both daily rollups (deduped by turn) and per-model breakdowns
+    remain mathematically exact without double-counting Brain overhead or inflating shards to ~96%.
+    """
+    target_ids = {str(tid) for tid in task_ids if tid}
+    if not target_ids or not isinstance(batch_offload, dict):
+        return 0
+    if batch_offload.get("offload_scope") != "turn":
+        return 0
+    brain_est = int(batch_offload.get("brain_turn_est_tokens") or 0)
+    brain_raw = int(batch_offload.get("brain_turn_tokens") or 0)
+    saving_pct = batch_offload.get("estimated_saving_pct")
+    if brain_est <= 0 or not isinstance(saving_pct, (int, float)):
+        return 0
+
+    path = stats_file or _default_stats_file()
+    if not path.is_file():
+        return 0
+    try:
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return 0
+
+    parsed: list[tuple[str, dict[str, Any] | None]] = []
+    matched_indices: list[int] = []
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed.append((line, None))
+            continue
+        if isinstance(obj, dict) and str(obj.get("task_id") or "") in target_ids:
+            matched_indices.append(len(parsed))
+        parsed.append((line, obj if isinstance(obj, dict) else None))
+
+    if not matched_indices:
+        return 0
+
+    total_saved = sum(
+        max(0, int((parsed[i][1] or {}).get("estimated_saved_tokens") or 0))
+        for i in matched_indices
+    )
+    matched_count = len(matched_indices)
+    for idx in matched_indices:
+        obj = parsed[idx][1]
+        assert obj is not None
+        row_saved = max(0, int(obj.get("estimated_saved_tokens") or 0))
+        share = (
+            round(brain_est * (row_saved / total_saved))
+            if total_saved > 0
+            else round(brain_est / matched_count)
+        )
+        obj["offload_scope"] = "batch_turn"
+        obj["estimated_saving_pct"] = round(saving_pct)
+        obj["brain_turn_tokens"] = brain_raw
+        obj["brain_turn_est_tokens"] = brain_est
+        obj["brain_turn_share_tokens"] = share
+        if turn_anchor:
+            obj["turn_anchor"] = turn_anchor
+        parsed[idx] = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")), obj)
+
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    content = "\n".join(line for line, _ in parsed) + "\n"
+    try:
+        with os.fdopen(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return 0
+    return matched_count
 
 
 def load_stats(days: int | None = None, stats_file: Path | None = None) -> list[dict[str, Any]]:

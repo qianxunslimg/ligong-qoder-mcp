@@ -21,8 +21,10 @@ from .processes import process_token
 from .stats import (
     compute_offload_summary,
     estimate_tokens,
+    read_antigravity_turn_info,
     read_antigravity_turn_tokens,
 )
+from .stats import read_antigravity_turn_tokens as _default_read_antigravity_turn_tokens
 
 
 @dataclass
@@ -93,6 +95,7 @@ class TaskRecord:
     next_action: str | None = None
     _active_tool_ids: set[str] = field(default_factory=set, repr=False)
     _brain_turn_tokens: int | None = field(default=None, repr=False)
+    _turn_anchor: str | None = field(default=None, repr=False)
     _brain_turn_checked: bool = field(default=False, repr=False)
 
     def accumulated_partial_text(self, max_chars: int = 6000) -> str:
@@ -208,10 +211,14 @@ class TaskRecord:
         if self.status != "running" and not self._brain_turn_checked:
             # For individual subtasks inside a `ligong batch`, whole-turn Brain ratio is computed
             # once at the batch aggregate level so individual subtasks don't each compare against
-            # the entire Brain turn independently.
-            self._brain_turn_tokens = (
-                None if self.is_batch else read_antigravity_turn_tokens(since_ts=self.started_at)
-            )
+            # the entire Brain turn independently; still record `turn_anchor` for deduplication.
+            if read_antigravity_turn_tokens is not _default_read_antigravity_turn_tokens:
+                tokens = None if self.is_batch else read_antigravity_turn_tokens(since_ts=self.started_at)
+                anchor = None
+            else:
+                tokens, anchor = read_antigravity_turn_info(since_ts=self.started_at)
+            self._brain_turn_tokens = None if self.is_batch else tokens
+            self._turn_anchor = anchor
             self._brain_turn_checked = True
         offload = compute_offload_summary(
             reported_input_tokens=self.reported_input_tokens,
@@ -226,6 +233,8 @@ class TaskRecord:
         )
         if offload:
             usage.update(offload)
+        if self._turn_anchor:
+            usage["turn_anchor"] = self._turn_anchor
         data.update(
             {
                 "result": self.result,

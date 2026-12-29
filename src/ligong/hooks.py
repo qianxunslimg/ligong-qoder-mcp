@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .config import match_path_rule
+from .config import is_session_disabled, match_path_rule, resolve_current_session_id
 from .git_ops import resolve_managed_repo_dir
 
 # Debounced thresholds for PreInvocation agent-usage-reminder (profile-aware).
@@ -195,6 +195,17 @@ def _is_ligong_launch_invocation(cmd: str) -> bool:
         if _LIGONG_LAUNCH_SUBCMD_RE.match(seg):
             return True
     return False
+
+
+def _extract_hook_session_id(payload: dict[str, Any], env_map: dict[str, str] | None) -> str:
+    """Resolve the session/conversation ID from hook payload fields or environment."""
+    for key in ("conversationId", "session_id", "sessionId"):
+        raw = payload.get(key)
+        if isinstance(raw, str):
+            sid = resolve_current_session_id(raw, env={})
+            if sid:
+                return sid
+    return resolve_current_session_id(env=env_map)
 
 
 def _matched_disable_rule(
@@ -504,6 +515,36 @@ def handle_pre_tool_use(
         return allow
     tool_name = str(tool_call.get("name") or "").strip().lower()
     args = _parse_tool_args(tool_call)
+    env_map = env if env is not None else os.environ
+    hooks_disabled = env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}
+
+    if not hooks_disabled:
+        sid = _extract_hook_session_id(payload, env_map)
+        if sid and is_session_disabled(sid, home_dir=home_dir, env=env_map):
+            if tool_name == "run_command":
+                cmd = str(args.get("CommandLine") or "")
+                if _is_ligong_launch_invocation(cmd):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            "[Ligong Policy · Session Off] Ligong is muted for this conversation "
+                            "('ligong session on' to resume). Do NOT call ligong here — handle this "
+                            "task directly on Brain."
+                        ),
+                    }
+            elif (
+                tool_name in _LIGONG_MCP_EXEC_TOOLS
+                or any(tool_name.endswith(f"_{m}") for m in _LIGONG_MCP_EXEC_TOOLS)
+            ):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "[Ligong Policy · Session Off] Ligong is muted for this conversation "
+                        "('ligong session on' to resume). Do NOT call ligong here — handle this "
+                        "task directly on Brain."
+                    ),
+                }
+            return allow
 
     # Always make explicit `ligong run/batch/start/wait` calls visibly labeled at the start of
     # `toolSummary` (even in excluded workspaces when the user explicitly asked for ligong).
@@ -618,6 +659,36 @@ def handle_pre_invocation(
 
     invocation_num = payload.get("invocationNum")
     inv_num = int(invocation_num) if isinstance(invocation_num, int) else 0
+
+    sid = _extract_hook_session_id(payload, env_map)
+    if sid and is_session_disabled(sid, home_dir=home_dir, env=env_map):
+        if inv_num != 0:
+            return {}
+        state_path = _state_file_for_payload(payload)
+        state = _load_hook_state(state_path) if state_path else {}
+        transcript_raw = payload.get("transcriptPath")
+        if isinstance(transcript_raw, str) and transcript_raw.strip():
+            turn_anchor = _read_recent_turn_stats(Path(transcript_raw))["turn_anchor_idx"]
+            if state.get("last_session_off_notice_turn") == turn_anchor:
+                return {}
+            if state_path:
+                state["last_session_off_notice_turn"] = turn_anchor
+                _save_hook_state(state_path, state)
+        return {
+            "injectSteps": [
+                {
+                    "systemMessage": {
+                        "systemMessage": (
+                            "[Ligong Policy · Session Off] Ligong is muted for this conversation only "
+                            "(run 'ligong session on' if the user asks to resume). Override global "
+                            "ligong delegation rules for this chat — handle requests directly on Brain "
+                            "and do NOT invoke ligong run, ligong batch, or ligong start."
+                        )
+                    }
+                }
+            ],
+            "terminationBehavior": "",
+        }
 
     disabled = _matched_disable_rule(cwd, ws_list, home_dir=home_dir, env=env_map)
     if disabled is not None:

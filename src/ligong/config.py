@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +48,15 @@ VALID_PERMISSION_MODES = {
 }
 
 VALID_PATH_RULE_ACTIONS = ("disable", "codex", "qoder")
+
+SESSION_MUTE_TTL_SECONDS = 30 * 86400
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_SESSION_ENV_VARS = (
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CLAUDE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "LIGONG_SESSION_ID",
+)
 
 
 def _resolve_qoder_bin() -> str:
@@ -113,6 +125,104 @@ def read_path_rules(
             continue
         rules.append({"path": raw_path.strip(), "action": action})
     return rules
+
+
+def _normalize_session_id(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    clean = raw.strip()
+    if not clean or not _SESSION_ID_RE.match(clean):
+        return ""
+    return clean
+
+
+def resolve_current_session_id(
+    explicit_id: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve the active conversation/session ID from an explicit value or env vars."""
+    env_map = env if env is not None else os.environ
+    candidates: list[Any] = [explicit_id]
+    candidates.extend(env_map.get(key) for key in _SESSION_ENV_VARS)
+    for raw in candidates:
+        sid = _normalize_session_id(raw)
+        if sid:
+            return sid
+    return ""
+
+
+def read_disabled_sessions(
+    *,
+    home_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    now_ts: float | None = None,
+) -> dict[str, float]:
+    """Return active per-session mutes `{session_id: muted_at}` from `state.json`."""
+    prefs = read_persisted_preferences(home_dir=home_dir, env=env)
+    raw = prefs.get("disabled_sessions")
+    if not isinstance(raw, dict):
+        return {}
+    now = time.time() if now_ts is None else float(now_ts)
+    sessions: dict[str, float] = {}
+    for key, value in raw.items():
+        sid = _normalize_session_id(key)
+        if not sid:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        ts = float(value)
+        if not math.isfinite(ts):
+            continue
+        if now - ts > SESSION_MUTE_TTL_SECONDS:
+            continue
+        sessions[sid] = ts
+    return sessions
+
+
+def is_session_disabled(
+    session_id: str | None,
+    *,
+    home_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    sid = _normalize_session_id(session_id)
+    if not sid:
+        return False
+    return sid in read_disabled_sessions(home_dir=home_dir, env=env)
+
+
+def set_session_disabled(
+    session_id: str | None,
+    disabled: bool,
+    *,
+    clear_all: bool = False,
+    home_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Mute/unmute a conversation session in `state.json`, preserving all other keys."""
+    state_path = get_state_file_path(home_dir=home_dir, env=env)
+    state = dict(read_persisted_preferences(home_dir=home_dir, env=env))
+    sid = _normalize_session_id(session_id)
+    if clear_all and not disabled:
+        updated: dict[str, float] = {}
+    else:
+        if not sid:
+            raise ValueError("session_id must be 1-128 chars of [A-Za-z0-9._:-]")
+        updated = read_disabled_sessions(home_dir=home_dir, env=env)
+        if disabled:
+            updated[sid] = time.time()
+        else:
+            updated.pop(sid, None)
+    state["disabled_sessions"] = updated
+    _atomic_write_state_json(state_path, state)
+    return {
+        "session_id": sid,
+        "session_enabled": not (bool(sid) and sid in updated),
+        "disabled_sessions": sorted(updated.keys()),
+        "disabled_sessions_count": len(updated),
+        "state_file": str(state_path),
+    }
 
 
 def _is_path_like_pattern(pattern: str) -> bool:

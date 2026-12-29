@@ -4,9 +4,17 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
+from ligong.config import (
+    SESSION_MUTE_TTL_SECONDS,
+    is_session_disabled,
+    read_disabled_sessions,
+    resolve_current_session_id,
+    set_session_disabled,
+)
 from ligong.hooks import dispatch_hook_payload, is_excluded_workspace
 
 
@@ -680,6 +688,296 @@ class TestHooks(unittest.TestCase):
             self.assertIn(
                 "Ligong Agent-Usage Reminder",
                 nudged["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
+    def test_session_config_ttl_and_env_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            env = {"LIGONG_STATE_FILE": str(home / "state.json")}
+
+            # Env precedence + explicit override + safe ID validation
+            self.assertEqual(
+                resolve_current_session_id(
+                    env={
+                        "ANTIGRAVITY_CONVERSATION_ID": "  conv-antigravity  ",
+                        "CLAUDE_SESSION_ID": "conv-claude",
+                    }
+                ),
+                "conv-antigravity",
+            )
+            self.assertEqual(
+                resolve_current_session_id(
+                    "conv-explicit",
+                    env={"ANTIGRAVITY_CONVERSATION_ID": "conv-antigravity"},
+                ),
+                "conv-explicit",
+            )
+            self.assertEqual(
+                resolve_current_session_id(env={"LIGONG_SESSION_ID": "conv-lg"}),
+                "conv-lg",
+            )
+            self.assertEqual(
+                resolve_current_session_id(env={"ANTIGRAVITY_CONVERSATION_ID": "bad id!"}),
+                "",
+            )
+            self.assertEqual(resolve_current_session_id("", env={}), "")
+
+            # Preserve unrelated state keys while muting / unmuting
+            state_file = home / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "profile": "eco",
+                        "default_model": "X",
+                        "path_rules": [{"path": "personal", "action": "disable"}],
+                        "disabled_sessions": {
+                            "conv-expired": time.time() - SESSION_MUTE_TTL_SECONDS - 60,
+                            "bad id!": time.time(),
+                            "conv-valid": time.time(),
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(read_disabled_sessions(home_dir=home, env=env), {
+                "conv-valid": read_disabled_sessions(home_dir=home, env=env)["conv-valid"]
+            })
+            self.assertTrue(is_session_disabled("conv-valid", home_dir=home, env=env))
+            self.assertFalse(is_session_disabled("conv-expired", home_dir=home, env=env))
+            self.assertFalse(is_session_disabled("", home_dir=home, env=env))
+
+            res = set_session_disabled("conv-muted", True, home_dir=home, env=env)
+            self.assertEqual(res["session_enabled"], False)
+            self.assertEqual(res["disabled_sessions"], ["conv-muted", "conv-valid"])
+            stored = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(stored["enabled"], True)
+            self.assertEqual(stored["profile"], "eco")
+            self.assertEqual(stored["default_model"], "X")
+            self.assertEqual(stored["path_rules"], [{"path": "personal", "action": "disable"}])
+            self.assertEqual(set(stored["disabled_sessions"]), {"conv-muted", "conv-valid"})
+
+            res_clear = set_session_disabled(None, False, clear_all=True, home_dir=home, env=env)
+            self.assertEqual(res_clear["disabled_sessions"], [])
+            self.assertEqual(read_disabled_sessions(home_dir=home, env=env), {})
+            stored_after = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(stored_after["default_model"], "X")
+            self.assertEqual(stored_after["path_rules"], [{"path": "personal", "action": "disable"}])
+
+    def test_session_mute_pre_tool_use_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            state_file = home / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "disabled_sessions": {"conv-muted": time.time()},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def _payload(tool_name: str, args: dict, conv_id: str) -> dict:
+                return {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": conv_id,
+                    "cwd": "/work/app",
+                    "workspacePaths": ["/work/app"],
+                    "toolCall": {"id": "t1", "name": tool_name, "args": args},
+                }
+
+            # Muted session blocks ligong run/batch and MCP dispatch
+            for cmd in (
+                'ligong run --cwd /work/app "do work"',
+                "ligong batch --cwd /work/app --tasks-file t.json",
+                "ligong start --cwd /work/app \"do work\"",
+                'ligong session status && ligong run --cwd /work/app "do work"',
+            ):
+                denied = dispatch_hook_payload(
+                    _payload("run_command", {"CommandLine": cmd}, "conv-muted"),
+                    home_dir=home,
+                    env={},
+                )
+                self.assertEqual(denied.get("decision"), "deny", cmd)
+                self.assertIn("Session Off", denied.get("reason", ""))
+
+            denied_mcp = dispatch_hook_payload(
+                _payload(
+                    "mcp_ligong_dispatch_to_qoder",
+                    {"cwd": "/work/app", "prompt": "x"},
+                    "conv-muted",
+                ),
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(denied_mcp.get("decision"), "deny")
+            self.assertIn("Session Off", denied_mcp.get("reason", ""))
+
+            # `ligong session on` is always allowed so the session can unmute itself
+            for cmd in (
+                "ligong session on",
+                "ligong session off",
+                "ligong session status",
+                "ligong session list",
+                "uv run ligong session on --id conv-muted",
+            ):
+                allowed = dispatch_hook_payload(
+                    _payload("run_command", {"CommandLine": cmd}, "conv-muted"),
+                    home_dir=home,
+                    env={},
+                )
+                self.assertEqual(allowed.get("decision"), "allow", cmd)
+
+            # Muted session must NOT block built-in subagents or normal tools
+            sub = dispatch_hook_payload(
+                _payload(
+                    "invoke_subagent",
+                    {"TypeName": "research", "Prompt": "Find bugs"},
+                    "conv-muted",
+                ),
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(sub, {"decision": "allow"})
+            normal = dispatch_hook_payload(
+                _payload("run_command", {"CommandLine": "ls -la"}, "conv-muted"),
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(normal.get("decision"), "allow")
+
+            # Other conversation sessions remain unaffected
+            other_insert = dispatch_hook_payload(
+                _payload(
+                    "run_command",
+                    {
+                        "CommandLine": 'ligong run --cwd /work/app "do work"',
+                        "toolSummary": "Run task",
+                    },
+                    "conv-other",
+                ),
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(other_insert.get("decision"), "allow")
+            other_sub = dispatch_hook_payload(
+                _payload(
+                    "invoke_subagent",
+                    {"TypeName": "research", "Prompt": "Find bugs"},
+                    "conv-other",
+                ),
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(other_sub.get("decision"), "deny")
+
+            # Env-based session ID resolution also applies in hooks
+            env_muted = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreToolUse",
+                    "cwd": "/work/app",
+                    "workspacePaths": ["/work/app"],
+                    "toolCall": {
+                        "id": "t_env",
+                        "name": "run_command",
+                        "args": {"CommandLine": 'ligong run --cwd /work/app "x"'},
+                    },
+                },
+                home_dir=home,
+                env={"ANTIGRAVITY_CONVERSATION_ID": "conv-muted"},
+            )
+            self.assertEqual(env_muted.get("decision"), "deny")
+
+    def test_session_mute_pre_invocation_notice_and_silences_nudges(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "profile": "eco",
+                        "disabled_sessions": {"conv-muted": time.time()},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+            transcript = root / "transcript.jsonl"
+            _write_transcript(
+                transcript,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Update files"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                        ],
+                    },
+                ],
+            )
+
+            def _payload(conv_id: str, artifact: str, inv_num: int = 0, use_session_key: bool = False) -> dict:
+                payload = {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": inv_num,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(transcript),
+                    "artifactDirectoryPath": str(root / artifact),
+                }
+                payload["session_id" if use_session_key else "conversationId"] = conv_id
+                return payload
+
+            first = dispatch_hook_payload(_payload("conv-muted", "art_muted", 0), home_dir=root, env=env)
+            self.assertIn("injectSteps", first)
+            msg = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Ligong Policy · Session Off", msg)
+            self.assertIn("ligong session on", msg)
+            self.assertNotIn("Agent-Usage Reminder", msg)
+            self.assertEqual(first.get("terminationBehavior"), "")
+
+            # Debounced once per user turn
+            self.assertEqual(
+                dispatch_hook_payload(_payload("conv-muted", "art_muted", 0), home_dir=root, env=env),
+                {},
+            )
+            # Mid-turn muted session never receives eco/balanced nudges
+            self.assertEqual(
+                dispatch_hook_payload(_payload("conv-muted", "art_muted_mid", 1), home_dir=root, env=env),
+                {},
+            )
+            # Payload `session_id` key works too
+            via_session_key = dispatch_hook_payload(
+                _payload("conv-muted", "art_muted_alt", 0, use_session_key=True),
+                home_dir=root,
+                env=env,
+            )
+            self.assertIn("Ligong Policy · Session Off", via_session_key["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # A different conversation is not muted and still receives the eco nudge
+            other = dispatch_hook_payload(_payload("conv-other", "art_other", 1), home_dir=root, env=env)
+            self.assertIn("injectSteps", other)
+            other_msg = other["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Ligong Agent-Usage Reminder", other_msg)
+            self.assertIn("eco", other_msg)
+
+            # Env-provided conversation ID triggers session-off notice
+            env_payload = _payload("ignored", "art_env", 0)
+            env_payload.pop("conversationId")
+            env_res = dispatch_hook_payload(
+                env_payload,
+                home_dir=root,
+                env={**env, "ANTIGRAVITY_CONVERSATION_ID": "conv-muted"},
+            )
+            self.assertIn(
+                "Ligong Policy · Session Off",
+                env_res["injectSteps"][0]["systemMessage"]["systemMessage"],
             )
 
     def test_stdio_hook_fast_and_fails_open_on_invalid_json(self) -> None:

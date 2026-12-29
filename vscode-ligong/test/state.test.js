@@ -7,6 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const {
+  PENDING_WORKTREE_SCAN_LIMIT,
   cleanActivity,
   computeTooltipSignature,
   deriveTaskSummary,
@@ -47,7 +48,7 @@ test("clean Codicon ON vs OFF presentation and per-model stats breakdown", () =>
     assert.equal(snap.enabled, true);
     assert.equal(snap.prefs.activeModel, "Auto");
     assert.equal(snap.prefs.activeEffort, "auto");
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 均衡协作");
 
     const now = new Date();
     const row = {
@@ -83,17 +84,20 @@ test("clean Codicon ON vs OFF presentation and per-model stats breakdown", () =>
     assert.equal(snap.days7Stats.byModel[0].model, "Qwen4-Max");
     assert.equal(snap.days7Stats.byModel[1].model, "Ultimate");
     assert.equal(snap.daily7.length, 7);
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 39.0k");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 均衡协作");
+    assert.equal(formatStatusBarPresentation(snap, true).text, "$(zap) Ligong · 均衡协作 · 39.0k");
 
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "eco" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.effectiveProfile, "eco");
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 力工优先 · 39.0k");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 力工优先");
+    assert.equal(formatStatusBarPresentation(snap, true).text, "$(zap) Ligong · 力工优先 · 39.0k");
 
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: true, profile: "heavy" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
     assert.equal(snap.effectiveProfile, "heavy");
-    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 主优先 · 39.0k");
+    assert.equal(formatStatusBarPresentation(snap).text, "$(zap) Ligong · 主模型优先");
+    assert.equal(formatStatusBarPresentation(snap, true).text, "$(zap) Ligong · 主模型优先 · 39.0k");
 
     fs.writeFileSync(sb.stateFile, JSON.stringify({ enabled: false, profile: "eco" }), "utf8");
     snap = readSnapshot({ env: sb.env, homeDir: sb.root, nowDate: now });
@@ -648,4 +652,440 @@ test("mtime caches avoid redundant stats parsing and console stays minimalist", 
   assert.deepEqual(pkg.extensionKind, ["workspace"]);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("daily weighted saving percentage, legacy fallback, and full recent history query", () => {
+  const { clearReadCaches } = require("../src/state");
+  clearReadCaches();
+  const sb = makeSandbox();
+  try {
+    const now = new Date("2026-12-29T16:00:00+08:00");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const yesterdaySec = nowSec - 86400;
+    const backfillSec = nowSec - 2 * 86400;
+    const legacySec = nowSec - 3 * 86400;
+
+    // Today: two tasks with estimated_saved_tokens & estimated_saving_pct
+    // Weighted avg: (60k + 40k) / (60k/0.75 + 40k/0.50) = 100k / (80k + 80k) = 62.5% -> 63%
+    const statsRows = [
+      {
+        task_id: "q-today-1",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 20,
+        duration_seconds: 60,
+        worker_tokens_est: 80000,
+        estimated_saved_tokens: 60000,
+        estimated_saving_pct: 75,
+        timestamp: nowSec - 120,
+      },
+      {
+        task_id: "q-today-2",
+        model: "sonus",
+        status: "completed",
+        turns_completed: 15,
+        duration_seconds: 40,
+        worker_tokens_est: 50000,
+        estimated_saved_tokens: 40000,
+        estimated_saving_pct: 50,
+        timestamp: nowSec - 60,
+      },
+      {
+        task_id: "q-yest-1",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 30,
+        duration_seconds: 90,
+        worker_tokens_est: 120000,
+        estimated_saved_tokens: 90000,
+        estimated_saving_pct: 72,
+        timestamp: yesterdaySec,
+      },
+      {
+        task_id: "q-backfill-1",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 28,
+        duration_seconds: 75,
+        context_usage_ratio: 0.3,
+        timestamp: backfillSec,
+      },
+      {
+        task_id: "q-legacy-1",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 25,
+        duration_seconds: 80,
+        context_usage_ratio: 0.2,
+        timestamp: legacySec,
+      },
+    ];
+    fs.writeFileSync(
+      sb.statsFile,
+      `${statsRows.map((r) => JSON.stringify(r)).join("\n")}\n`,
+      "utf8"
+    );
+
+    // Backfill source: legacy stats row q-backfill-1 has saving metrics inside runs/<id>/result.json
+    const backfillDir = path.join(sb.runsDir, "q-backfill-1");
+    fs.mkdirSync(backfillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(backfillDir, "result.json"),
+      JSON.stringify({
+        task_id: "q-backfill-1",
+        status: "completed",
+        usage: {
+          estimated_saved_tokens: 55000,
+          estimated_saving_pct: 68,
+        },
+      }),
+      "utf8"
+    );
+    const backfillTime = new Date(backfillSec * 1000);
+    fs.utimesSync(backfillDir, backfillTime, backfillTime);
+
+    // Create 10 recent runs (including 2 issues + 1 pending worktree on an older completed run)
+    const repoDir = path.join(sb.root, "repo");
+    const wtDir = path.join(sb.root, "wt-pending");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(wtDir, { recursive: true });
+
+    for (let i = 1; i <= 10; i += 1) {
+      const taskId = `q-hist-${String(i).padStart(2, "0")}`;
+      const jobDir = path.join(sb.runsDir, taskId);
+      fs.mkdirSync(jobDir, { recursive: true });
+      const isTimeout = i === 3;
+      const isFailed = i === 8;
+      const hasWt = i === 9;
+      const startedAt = nowSec - (11 - i) * 300;
+      fs.writeFileSync(
+        path.join(jobDir, "meta.json"),
+        JSON.stringify({
+          task_id: taskId,
+          label: isTimeout ? "fix-auth-spin" : isFailed ? "build-crash" : `task-item-${i}`,
+          status: isTimeout ? "timeout" : isFailed ? "failed" : "completed",
+          timeout_reason: isTimeout ? "no_edit_spin" : "",
+          error: isFailed ? "ECONNREFUSED upstream" : "",
+          model: i % 2 === 0 ? "sonus" : "Auto",
+          turns_completed: i * 5,
+          started_at: startedAt,
+          finished_at: startedAt + 30,
+          worktree_path: hasWt ? wtDir : null,
+          repo_dir: hasWt ? repoDir : null,
+          branch: hasWt ? "ligong/pending-check" : null,
+        }),
+        "utf8"
+      );
+      const mtime = new Date((startedAt + 30) * 1000);
+      fs.utimesSync(jobDir, mtime, mtime);
+    }
+
+    // Default paginated view (limit 6)
+    const snap6 = readSnapshot({
+      env: sb.env,
+      homeDir: sb.root,
+      nowDate: now,
+      nowSec,
+      recentLimit: 6,
+    });
+    assert.equal(snap6.todayStats.savedTokens, 100000);
+    assert.equal(snap6.todayStats.savedTasks, 2);
+    assert.equal(snap6.todayStats.savingPct, 63);
+    assert.equal(formatStatusBarPresentation(snap6).text, "$(zap) Ligong · 均衡协作");
+    assert.equal(formatStatusBarPresentation(snap6, true).text, "$(zap) Ligong · 均衡协作 · 省100.0k (63%)");
+
+    assert.equal(snap6.dailyAll.length, 4);
+    assert.equal(snap6.dailyAll[0].key, "2026-12-29");
+    assert.equal(snap6.dailyAll[0].savingPct, 63);
+    assert.equal(snap6.dailyAll[1].key, "2026-12-28");
+    assert.equal(snap6.dailyAll[1].savingPct, 72);
+    assert.equal(snap6.dailyAll[2].key, "2026-12-27");
+    assert.equal(snap6.dailyAll[2].savingPct, 68);
+    assert.equal(snap6.dailyAll[2].savedTokens, 55000);
+    assert.equal(snap6.dailyAll[3].key, "2026-12-26");
+    assert.equal(snap6.dailyAll[3].savingPct, null);
+    assert.equal(snap6.dailyAll[3].savedTokens, 0);
+
+    assert.equal(snap6.totalRunsCount, 11);
+    assert.equal(snap6.filteredRunsCount, 11);
+    assert.equal(snap6.recentJobs.length, 6);
+    assert.equal(snap6.pendingWorktrees.length, 1);
+    assert.equal(snap6.pendingWorktrees[0].taskId, "q-hist-09");
+
+    // Load all runs
+    const snapAll = readSnapshot({
+      env: sb.env,
+      homeDir: sb.root,
+      nowDate: now,
+      nowSec,
+      recentLimit: 50,
+    });
+    assert.equal(snapAll.recentJobs.length, 11);
+
+    // Issues filter keeps pendingWorktrees intact even though q-hist-09 is completed
+    const snapIssues = readSnapshot({
+      env: sb.env,
+      homeDir: sb.root,
+      nowDate: now,
+      nowSec,
+      recentLimit: 20,
+      recentFilter: "issues",
+    });
+    assert.equal(snapIssues.totalRunsCount, 11);
+    assert.equal(snapIssues.filteredRunsCount, 2);
+    assert.deepEqual(
+      snapIssues.recentJobs.map((j) => j.taskId).sort(),
+      ["q-hist-03", "q-hist-08"]
+    );
+    assert.equal(snapIssues.pendingWorktrees.length, 1);
+    assert.equal(snapIssues.pendingWorktrees[0].taskId, "q-hist-09");
+
+    // Search matches error text across history
+    const snapSearch = readSnapshot({
+      env: sb.env,
+      homeDir: sb.root,
+      nowDate: now,
+      nowSec,
+      recentLimit: 20,
+      recentSearch: "econnrefused",
+    });
+    assert.equal(snapSearch.filteredRunsCount, 1);
+    assert.equal(snapSearch.recentJobs[0].taskId, "q-hist-08");
+    assert.equal(snapSearch.pendingWorktrees.length, 1);
+
+    // Console HTML checks: valid embedded JS + new controls + pure sidebar (no center panel toggle)
+    const sidebarHtml = buildStudioHtml("nonce-side");
+    assert.match(sidebarHtml, /id="dayDetailBar"/);
+    assert.match(sidebarHtml, /id="statsTabGroup"/);
+    assert.match(sidebarHtml, /id="recentFilterGroup"/);
+    assert.match(sidebarHtml, /id="recentPager"/);
+    assert.doesNotMatch(sidebarHtml, /openPanelBtn|openInPanel/);
+
+    const scriptMatch = sidebarHtml.match(/<script nonce="nonce-side">([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch && scriptMatch[1].length > 0);
+    assert.doesNotThrow(() => new Function(scriptMatch[1]));
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("turn_anchor deduplicates Brain turn cost and unmeasured batch_subtask does not inflate savingPct", () => {
+  const { clearReadCaches, readStatsLedger } = require("../src/state");
+  clearReadCaches();
+  const sb = makeSandbox();
+  try {
+    const now = new Date("2026-12-29T18:00:00+08:00");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const rows = [
+      // Two tasks launched inside the SAME Brain turn (`conv1:100`):
+      // saved = 60k + 40k = 100k; Brain counted ONCE = max(20k, 22k) + (2k + 1k) + 4k = 29k
+      // True turn pct = round(100 / 129 * 100) = 78% (NOT double-counted 62%)
+      {
+        task_id: "q-t1",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 30,
+        worker_tokens_est: 62000,
+        boundary_tokens_est: 2000,
+        brain_turn_tokens: 20000,
+        brain_turn_est_tokens: 26000,
+        brain_turn_share_tokens: 17400,
+        estimated_saved_tokens: 60000,
+        estimated_saving_pct: 70,
+        offload_scope: "batch_turn",
+        turn_anchor: "conv1:100",
+        timestamp: nowSec - 120,
+      },
+      {
+        task_id: "q-t2",
+        model: "Sonus",
+        status: "completed",
+        turns_completed: 25,
+        worker_tokens_est: 41000,
+        boundary_tokens_est: 1000,
+        brain_turn_tokens: 22000,
+        brain_turn_est_tokens: 27000,
+        brain_turn_share_tokens: 11600,
+        estimated_saved_tokens: 40000,
+        estimated_saving_pct: 60,
+        offload_scope: "batch_turn",
+        turn_anchor: "conv1:100",
+        timestamp: nowSec - 100,
+      },
+      // Legacy unmeasured batch_subtask with raw 96% must add savedTokens but NOT inflate pct
+      {
+        task_id: "q-legacy-sub",
+        model: "Auto",
+        status: "completed",
+        turns_completed: 20,
+        worker_tokens_est: 52000,
+        estimated_saved_tokens: 50000,
+        estimated_saving_pct: 96,
+        offload_scope: "batch_subtask",
+        timestamp: nowSec - 60,
+      },
+    ];
+    fs.writeFileSync(
+      sb.statsFile,
+      `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
+      "utf8"
+    );
+    const ledger = readStatsLedger(sb.statsFile, now, sb.runsDir);
+    assert.equal(ledger.today.savedTokens, 150000);
+    assert.equal(ledger.today.savingPct, 78);
+    // Per-model breakdown uses proportional share: Auto = 60/(60+17.4)=78%, Sonus = 40/(40+11.6)=78%
+    const autoModel = ledger.today.byModel.find((m) => m.model === "Auto");
+    const sonusModel = ledger.today.byModel.find((m) => m.model === "Sonus");
+    assert.equal(autoModel.savingPct, 78);
+    assert.equal(sonusModel.savingPct, 78);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("pending worktrees use fixed unfiltered scan slice and ignore orphaned repo dirs", () => {
+  const { clearReadCaches } = require("../src/state");
+  clearReadCaches();
+  const sb = makeSandbox();
+  try {
+    const now = new Date("2026-12-29T16:00:00+08:00");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const repoDir = path.join(sb.root, "repo");
+    const wtValid = path.join(sb.root, "wt-valid");
+    const wtAncient = path.join(sb.root, "wt-ancient");
+    const wtOrphan = path.join(sb.root, "wt-orphan");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.mkdirSync(wtValid, { recursive: true });
+    fs.mkdirSync(wtAncient, { recursive: true });
+    fs.mkdirSync(wtOrphan, { recursive: true });
+
+    const total = PENDING_WORKTREE_SCAN_LIMIT + 8;
+    for (let i = 1; i <= total; i += 1) {
+      const taskId = `q-scan-${String(i).padStart(2, "0")}`;
+      const jobDir = path.join(sb.runsDir, taskId);
+      fs.mkdirSync(jobDir, { recursive: true });
+      const startedAt = nowSec - i * 600;
+      const hasWt = i === 3 || i === 15 || i === 2;
+      const worktreePath = i === 3 ? wtValid : i === 15 ? wtAncient : i === 2 ? wtOrphan : null;
+      const jobRepoDir = i === 2 ? path.join(sb.root, "missing-repo") : repoDir;
+      fs.writeFileSync(
+        path.join(jobDir, "meta.json"),
+        JSON.stringify({
+          task_id: taskId,
+          label: `scan-task-${i}`,
+          status: i === 5 ? "failed" : "completed",
+          error: i === 5 ? "ECONNREFUSED scan" : "",
+          model: "Auto",
+          turns_completed: 3,
+          started_at: startedAt,
+          finished_at: startedAt + 30,
+          worktree_path: worktreePath,
+          repo_dir: hasWt ? jobRepoDir : null,
+          branch: hasWt ? `ligong/scan-${i}` : null,
+        }),
+        "utf8"
+      );
+      const mtime = new Date((startedAt + 30) * 1000);
+      fs.utimesSync(jobDir, mtime, mtime);
+    }
+
+    const baseOpts = { env: sb.env, homeDir: sb.root, nowDate: now, nowSec };
+    const snap6 = readSnapshot({ ...baseOpts, recentLimit: 6 });
+    const snap500 = readSnapshot({ ...baseOpts, recentLimit: 500 });
+    const snapIssues = readSnapshot({ ...baseOpts, recentLimit: 500, recentFilter: "issues" });
+    const snapSearch = readSnapshot({ ...baseOpts, recentLimit: 500, recentSearch: "q-scan-15" });
+
+    assert.deepEqual(
+      snap6.pendingWorktrees.map((j) => j.taskId),
+      ["q-scan-03"],
+      "only in-limit worktrees with existing repo_dir are pending"
+    );
+    assert.equal(snapIssues.pendingWorktrees.length, 1);
+    assert.equal(snapSearch.recentJobs[0].taskId, "q-scan-15");
+
+    const ids = (snap) => snap.pendingWorktrees.map((j) => j.taskId).sort();
+    const expectedIds = ids(snap6);
+    for (const snap of [snap500, snapIssues, snapSearch]) {
+      assert.deepEqual(ids(snap), expectedIds);
+      assert.equal(
+        JSON.stringify(snap.pendingWorktrees),
+        JSON.stringify(snap6.pendingWorktrees),
+        "pendingWorktrees must be identical across limit/filter/search"
+      );
+    }
+
+    const oldJob = snap500.recentJobs.find((j) => j.taskId === "q-scan-15");
+    assert.ok(oldJob, "limit 500 still lists ancient run in recentJobs");
+    assert.equal(oldJob.hasPendingWorktree, false);
+    const orphanJob = snap500.recentJobs.find((j) => j.taskId === "q-scan-02");
+    assert.equal(orphanJob.hasPendingWorktree, false);
+    const validJob = snap500.recentJobs.find((j) => j.taskId === "q-scan-03");
+    assert.equal(validJob.hasPendingWorktree, true);
+
+    // Frontend never auto-expands recent limit to 20 on filter/search changes
+    const html = buildStudioHtml("nonce-filter");
+    const scriptMatch = html.match(/<script nonce="nonce-filter">([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch && scriptMatch[1].length > 0);
+    const script = scriptMatch[1];
+    assert.doesNotMatch(script, /Math\.max\(recentLimit,\s*20\)/);
+    assert.doesNotMatch(script, /recentFilter\s*===\s*['"]issues['"]\s*\?\s*20/);
+    assert.match(script, /pushRecentQuery\(\{ filter: recentFilter, limit: 6 \}\)/);
+    assert.match(script, /pushRecentQuery\(\{ search: val, limit: 6 \}\)/);
+    assert.match(script, /pushRecentQuery\(\{ search: '', limit: 6 \}\)/);
+  } finally {
+    fs.rmSync(sb.root, { recursive: true, force: true });
+  }
+});
+
+test("hover markdown escapes tilde characters so GFM never renders strikethrough", () => {
+  const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
+  const start = extSrc.indexOf("function escapeMd(text)");
+  const end = extSrc.indexOf("function makeNonce()");
+  assert.ok(start > 0 && end > start);
+
+  class FakeMarkdownString {
+    constructor() {
+      this.value = "";
+    }
+    appendMarkdown(s) {
+      this.value += s;
+    }
+  }
+  const makeBuilder = new Function(
+    "vscode",
+    "formatTokenShort",
+    "formatDurationShort",
+    `${extSrc.slice(start, end)}\nreturn buildHoverMarkdown;`
+  );
+  const buildHoverMarkdown = makeBuilder(
+    { MarkdownString: FakeMarkdownString },
+    formatTokenShort,
+    formatDurationShort
+  );
+  const md = buildHoverMarkdown({
+    enabled: true,
+    profile: "eco",
+    effectiveProfile: "eco",
+    todayStats: { tasks: 23, savedTasks: 20, savedTokens: 1_100_000, savingPct: 65, contextTokens: 1_200_000 },
+    allTimeStats: { tasks: 400, contextTokens: 18_100_000 },
+    activeJobs: [],
+    pendingWorktrees: [],
+    recentJobs: [
+      {
+        taskId: "q-1",
+        label: "fix-recent-filter-ui",
+        model: "Auto",
+        status: "completed",
+        turns: 30,
+        durationSeconds: 82,
+        offloadHint: "本轮省 ~28.2k tok (~60%)",
+        progressFile: "/tmp/p.md",
+      },
+    ],
+  });
+  assert.doesNotMatch(md.value, /(?<!\\)~/, `unescaped tilde found in:\n${md.value}`);
+  assert.match(md.value, /\\~1\.1M/);
+  assert.match(md.value, /\\~65%/);
+  assert.match(md.value, /\\~18\.1M/);
+  assert.match(md.value, /本轮省 \\~28\.2k tok \(\\~60%\)/);
 });

@@ -28,7 +28,9 @@ from .config import (
     _resolve_qoder_bin,
     _resolve_reasoning_effort,
     check_recursion_guard,
+    is_session_disabled,
     match_path_rule,
+    resolve_current_session_id,
     trace_enabled,
 )
 from .engine import run_process
@@ -71,7 +73,13 @@ from .jobs import (
     init_progress_log,
     read_job_result,
 )
-from .stats import estimate_tokens, record_task_stats
+from .stats import (
+    estimate_tokens,
+    format_offload_summary,
+    read_antigravity_turn_info,
+    record_batch_offload,
+    record_task_stats,
+)
 from .tasks import (
     _TASKS,
     TaskRecord,
@@ -185,8 +193,17 @@ def _publish(record: TaskRecord, status: str) -> None:
                 "estimated_output_tokens": estimate_tokens(_output_text(record)),
                 "repo_name": Path(record.repo_dir).name if record.repo_dir else "",
                 "estimated_saved_tokens": int(usage.get("estimated_saved_tokens") or 0),
-                "estimated_saving_pct": usage.get("estimated_saving_pct"),
+                "estimated_saving_pct": (
+                    None
+                    if usage.get("offload_scope") == "batch_subtask"
+                    else usage.get("estimated_saving_pct")
+                ),
                 "worker_tokens_est": int(usage.get("worker_tokens_est") or 0),
+                "boundary_tokens_est": int(usage.get("boundary_tokens_est") or 0),
+                "brain_turn_tokens": int(usage.get("brain_turn_tokens") or 0),
+                "brain_turn_est_tokens": int(usage.get("brain_turn_est_tokens") or 0),
+                "offload_scope": usage.get("offload_scope") or "",
+                "turn_anchor": usage.get("turn_anchor") or "",
             }
         )
     except OSError:
@@ -428,6 +445,13 @@ async def _prepare_task_record(
 
     if output_dir and not read_only:
         raise ValueError("--output-dir requires --read-only")
+    if not os.environ.get("LIGONG_ACTIVE_WORKER"):
+        sid = resolve_current_session_id()
+        if sid and is_session_disabled(sid):
+            raise ValueError(
+                f"[Ligong Policy · Session Off] Ligong is muted for current session '{sid}' "
+                "(run 'ligong session on' to resume). Handle directly on Brain."
+            )
     routing_cwd = await asyncio.to_thread(resolve_managed_repo_dir, str(cwd_path))
     rule = match_path_rule(routing_cwd)
     if rule and rule.get("action") == "disable":
@@ -700,6 +724,7 @@ async def run_qoder_batch(
     if not isinstance(tasks, list) or not tasks:
         return {"ok": False, "status": "error", "error": "tasks must be a non-empty list"}
 
+    batch_started = time.time()
     baseline_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
     async def _shared_baseline(canonical: str) -> dict[str, Any]:
@@ -887,6 +912,32 @@ async def run_qoder_batch(
     if pending_worktrees:
         result["pending_worktrees"] = pending_worktrees
         result["cleanup_hint"] = build_pending_worktrees_hint(pending_worktrees)
+    if not running and task_ids:
+        total_worker_est = 0
+        total_boundary_est = 0
+        for e in entries:
+            rec = e.get("record")
+            if rec is None:
+                continue
+            full = rec.to_full_dict()
+            u = full.get("usage") if isinstance(full, dict) else None
+            if isinstance(u, dict) and isinstance(u.get("worker_tokens_est"), int):
+                total_worker_est += int(u["worker_tokens_est"])
+                total_boundary_est += int(u.get("boundary_tokens_est") or 0)
+        batch_brain_tokens, batch_turn_anchor = read_antigravity_turn_info(since_ts=batch_started)
+        batch_offload = format_offload_summary(
+            total_worker_est,
+            total_boundary_est,
+            source="batch_aggregate",
+            brain_turn_tokens=batch_brain_tokens,
+        )
+        if batch_offload:
+            result["offload_hint"] = batch_offload["offload_hint"]
+            result["offload"] = batch_offload
+            try:
+                record_batch_offload(task_ids, batch_offload, turn_anchor=batch_turn_anchor)
+            except OSError:
+                pass
     if running:
         running_ids = [
             e["record"].task_id for e in entries if e.get("record") and e["record"].status == "running"

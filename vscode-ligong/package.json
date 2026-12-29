@@ -2,7 +2,7 @@
   "name": "ligong-statusbar",
   "displayName": "Ligong",
   "description": "Minimalist, zero-terminal orchestrator console & status bar for Ligong: one-click delegation toggle, live event stream, per-model telemetry, and worktree controls.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -142,8 +142,8 @@
         },
         "ligong.showTodaySavingsInStatusBar": {
           "type": "boolean",
-          "default": true,
-          "description": "Show today's estimated offloaded context tokens on the status bar item when idle."
+          "default": false,
+          "description": "Show today's estimated savings on the status bar item when idle (profile badge stays visible either way)."
         }
       }
     }

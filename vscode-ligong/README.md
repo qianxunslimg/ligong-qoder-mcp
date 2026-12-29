@@ -7,17 +7,17 @@ Zero-dependency status bar item and sidebar console for [`ligong-qoder-mcp`](htt
 ## Features
 
 - **Native Codicon status bar**:
-  - `$(zap) Ligong` / today's offloaded tokens — auto-delegation ON
+  - `$(zap) Ligong · <模式>` (`主模型优先` / `均衡协作` / `力工优先`) when idle — compact footprint with active mode always visible; enable `ligong.showTodaySavingsInStatusBar` to also display today's estimated savings
   - Active indicator with live task count, turns, and profile tone — flicker-free polling (idle 2.8s, active 1.2s) plus filesystem watchers
   - `OFF` state when paused (`ligong off`, Brain-direct mode)
   - Hover card offers profile links, ON/OFF toggle, active jobs with direct stream/trace/stop actions, and pending worktrees
 - **Sidebar console**:
   - **Header & global switch**: shows `Ligong` · active model/effort + `已开启` / `已暂停` pill; one click toggles auto-delegation with instant state sync.
-  - **Three-tier delegation policy slider**: `主模型优先 | 均衡协作 | 力工优先` (`heavy | balanced | eco`) with a live balance track and reference savings badge (`编码省 ~30–45%` / `~50–65%` / `~65–80%`). Switching updates the global state and syncs installed Brain rules, skills, and hooks.
+  - **Three-tier delegation policy slider**: `主模型优先 | 均衡协作 | 力工优先` (`heavy | balanced | eco`) with a live balance track and reference savings badge (`委派省 ~20–35%` / `~40–55%` / `~55–70%`). Switching updates the global state and syncs installed Brain rules, skills, and hooks.
   - **Inline live event stream**: clicking any active card or recent run expands its `events.jsonl` stream inline right beneath that row — per-turn thinking, tool chips (`Read(...)`, `Edit(...)`, `Bash(...)`), failure details, and graceful stop.
   - **Clean slug titles & hover summary**: tasks display concise English slug labels with full Chinese/English summary details on hover.
   - **Deduplicated pending worktrees**: jobs sharing one worktree collapse into a single card labeled `· N 单共用`; cards auto-hide while active. Each card offers one-click **Diff / 合并 / 清理**, plus a guarded **全部清理** action when 2+ pending branches are visible.
-  - **Per-model telemetry & fast incremental reads**: today / 7-day / 30-day / all-time KPIs, 7-day bar chart, per-model breakdown, and mtime-cached directory/ledger reads.
+  - **Turn-deduplicated daily `%` telemetry & full history browser**: today / 7-day / 30-day / all-time KPIs, interactive 7-day saving `%` bar chart with clickable day details, `[按日 | 按模型]` breakdown, full recent-runs pagination (`加载更多` / `查看全部`) with `[全部 | 异常]` filter & search, colored Chinese status pills (`步数触顶` / `无改动止损` / `空闲超时`), and Remote-WSL workspace support.
 
 ## Install
 

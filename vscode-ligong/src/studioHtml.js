@@ -41,7 +41,7 @@ function buildStudioHtml(nonce) {
 
       <div class="policy-head">
         <span class="policy-title">分工策略</span>
-        <span class="policy-badge" id="policyBadge">编码省 ~50–65%</span>
+        <span class="policy-badge" id="policyBadge">委派省 ~40–55%</span>
       </div>
       <div class="balance-track" id="balanceTrack" title="左：主模型占比 · 右：Ligong 分担占比">
         <div class="balance-brain" id="balanceBrain" style="width:40%"></div>
@@ -81,44 +81,74 @@ function buildStudioHtml(nonce) {
     <div class="panel">
       <div class="sec-head">
         <span class="sec-title">用量统计</span>
-        <button class="ghost-btn" id="toggleStatsBtn">模型明细</button>
+        <button class="ghost-btn" id="toggleStatsBtn">统计明细</button>
       </div>
       <div class="kpi-grid">
-        <div class="kpi-cell">
-          <div class="kpi-num accent" id="kpiTodayTok">0</div>
-          <div class="kpi-sub">今日分担 tok</div>
+        <div class="kpi-cell" id="kpiTodayCell">
+          <div class="kpi-val-row">
+            <span class="kpi-num accent" id="kpiTodayTok">0</span>
+            <span class="kpi-pct hidden" id="kpiTodayPct"></span>
+          </div>
+          <div class="kpi-sub" id="kpiTodaySub">今日分担 tok</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-num" id="kpiTodayTasks">0</div>
           <div class="kpi-sub" id="kpiTodayTurns">今日 0 步</div>
         </div>
-        <div class="kpi-cell">
+        <div class="kpi-cell" id="kpiAllCell">
           <div class="kpi-num" id="kpiAllTok">0</div>
           <div class="kpi-sub" id="kpiAllTasks">累计 0 单</div>
         </div>
       </div>
       <div class="chart-bars" id="barsChart"></div>
+      <div class="day-detail hidden" id="dayDetailBar"></div>
 
       <div class="drawer hidden" id="statsDrawer">
         <div class="ctrl-row">
-          <span class="ctrl-lbl">按模型分布</span>
+          <div class="seg" id="statsTabGroup">
+            <button class="seg-btn active" data-stats-tab="daily">按日</button>
+            <button class="seg-btn" data-stats-tab="model">按模型</button>
+          </div>
           <div class="seg" id="statsRangeGroup">
             <button class="seg-btn active" data-range="days7">7天</button>
             <button class="seg-btn" data-range="days30">30天</button>
             <button class="seg-btn" data-range="allTime">全部</button>
           </div>
         </div>
-        <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted)" id="statsSummaryLine"></div>
-        <div style="display:flex;flex-direction:column;gap:6px" id="modelBreakdownList"></div>
+        <div style="display:flex;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--muted)" id="statsSummaryLine"></div>
+        <div class="breakdown-list" id="modelBreakdownList"></div>
       </div>
     </div>
 
     <!-- 5. Recent Runs -->
     <div class="panel">
       <div class="sec-head">
-        <span class="sec-title">最近记录</span>
+        <span class="sec-title-group">
+          <span class="sec-title">最近记录</span>
+          <span class="sec-meta" id="recentCount"></span>
+        </span>
+        <div class="recent-controls">
+          <div class="seg" id="recentFilterGroup">
+            <button class="seg-btn active" data-recent-filter="all">全部</button>
+            <button class="seg-btn" data-recent-filter="issues">异常</button>
+          </div>
+          <button class="icon-btn sm" id="toggleRecentSearchBtn" title="搜索历史记录">
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+              <circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M10.8 10.8L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="search-row hidden" id="recentSearchWrap">
+        <input type="text" class="text-ctrl search-input" id="recentSearchInput" placeholder="搜索任务名、模型、分支或报错…" />
+        <button class="ghost-btn hidden" id="clearRecentSearchBtn">清除</button>
       </div>
       <div class="list" id="recentList"></div>
+      <div class="pager-bar hidden" id="recentPager">
+        <span class="sec-meta" id="recentPagerMeta"></span>
+        <div class="btn-pair" id="recentPagerBtns"></div>
+      </div>
     </div>
   </div>
 
@@ -133,7 +163,14 @@ function buildStudioHtml(nonce) {
   let selectedStreamTaskId = '';
   let streamFilter = 'all';
   let statsExpanded = false;
+  let statsTab = 'daily';
   let statsRange = 'days7';
+  let selectedDayKey = '';
+  let recentLimit = 6;
+  let recentFilter = 'all';
+  let recentSearch = '';
+  let recentSearchOpen = false;
+  let recentSearchTimer = null;
   let savedFlashTimer = null;
   let toastTimer = null;
   const pendingConfirms = new Map();
@@ -152,6 +189,19 @@ function buildStudioHtml(nonce) {
     const m = Math.floor(s / 60), r = s % 60;
     if (m < 60) return r > 0 ? (m + 'm' + r + 's') : (m + 'm');
     return Math.floor(m / 60) + 'h' + (m % 60) + 'm';
+  }
+  function fmtStamp(tsSec) {
+    const n = Number(tsSec);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n * 1000);
+    const now = new Date();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const sameDay = d.getFullYear() === now.getFullYear()
+      && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate();
+    if (sameDay) return hh + ':' + mm;
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm;
   }
   function esc(s) {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -182,21 +232,21 @@ function buildStudioHtml(nonce) {
       idx: 1,
     },
     heavy: {
-      badge: '编码省 ~30–45%',
+      badge: '委派省 ~20–35%',
       desc: '日常开发与文档由主模型直做，大日志与跨仓审计交 Ligong',
-      brainPct: 60,
+      brainPct: 72,
       idx: 0,
     },
     balanced: {
-      badge: '编码省 ~50–65%',
+      badge: '委派省 ~40–55%',
       desc: '主模型负责方案、小改与验收，重开发与审计交 Ligong',
-      brainPct: 42,
+      brainPct: 52,
       idx: 1,
     },
     eco: {
-      badge: '编码省 ~65–80%',
+      badge: '委派省 ~55–70%',
       desc: '主模型专注决策、定方案与看 Diff，重读写与长文档全交 Ligong',
-      brainPct: 25,
+      brainPct: 35,
       idx: 2,
     },
   };
@@ -226,7 +276,10 @@ function buildStudioHtml(nonce) {
   document.getElementById('cleanAllWtBtn').addEventListener('click', () => {
     const btn = document.getElementById('cleanAllWtBtn');
     if (!currentSnap || cleanAllPending) return;
-    const visiblePending = (currentSnap.recentJobs || [])
+    const pendingSource = Array.isArray(currentSnap.pendingWorktrees)
+      ? currentSnap.pendingWorktrees
+      : (currentSnap.recentJobs || []);
+    const visiblePending = pendingSource
       .filter((j) => j.hasPendingWorktree && !j.isRunning && j.status !== 'running')
       .slice(0, 4);
     const taskIds = visiblePending.map((j) => j.taskId);
@@ -239,8 +292,18 @@ function buildStudioHtml(nonce) {
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
     statsExpanded = !statsExpanded;
     document.getElementById('statsDrawer').classList.toggle('hidden', !statsExpanded);
-    document.getElementById('toggleStatsBtn').textContent = statsExpanded ? '收起明细' : '模型明细';
+    document.getElementById('toggleStatsBtn').textContent = statsExpanded ? '收起明细' : '统计明细';
     if (statsExpanded && currentSnap) renderStatsBreakdown(currentSnap);
+  });
+
+  document.getElementById('statsTabGroup').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-stats-tab]');
+    if (!btn) return;
+    statsTab = btn.getAttribute('data-stats-tab') || 'daily';
+    document.querySelectorAll('#statsTabGroup .seg-btn').forEach((b) =>
+      b.classList.toggle('active', b.getAttribute('data-stats-tab') === statsTab)
+    );
+    if (currentSnap) renderStatsBreakdown(currentSnap);
   });
 
   document.getElementById('statsRangeGroup').addEventListener('click', (e) => {
@@ -251,6 +314,89 @@ function buildStudioHtml(nonce) {
       b.classList.toggle('active', b.getAttribute('data-range') === statsRange)
     );
     if (currentSnap) renderStatsBreakdown(currentSnap);
+  });
+
+  document.getElementById('barsChart').addEventListener('click', (e) => {
+    const col = e.target.closest('[data-day-key]');
+    if (!col) return;
+    selectedDayKey = col.getAttribute('data-day-key') || '';
+    if (currentSnap) renderTelemetry(currentSnap);
+  });
+
+  function pushRecentQuery(patch) {
+    if (patch.limit != null) recentLimit = patch.limit;
+    if (patch.filter != null) recentFilter = patch.filter;
+    if (patch.search != null) recentSearch = patch.search;
+    vscode.postMessage({
+      type: 'setRecentQuery',
+      limit: recentLimit,
+      filter: recentFilter,
+      search: recentSearch,
+    });
+  }
+
+  document.getElementById('recentFilterGroup').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-recent-filter]');
+    if (!btn) return;
+    const nextFilter = btn.getAttribute('data-recent-filter') || 'all';
+    if (nextFilter === recentFilter) return;
+    recentFilter = nextFilter;
+    document.querySelectorAll('#recentFilterGroup .seg-btn').forEach((b) =>
+      b.classList.toggle('active', b.getAttribute('data-recent-filter') === recentFilter)
+    );
+    pushRecentQuery({ filter: recentFilter, limit: 6 });
+  });
+
+  document.getElementById('toggleRecentSearchBtn').addEventListener('click', () => {
+    recentSearchOpen = !recentSearchOpen;
+    const wrap = document.getElementById('recentSearchWrap');
+    const toggleBtn = document.getElementById('toggleRecentSearchBtn');
+    const input = document.getElementById('recentSearchInput');
+    wrap.classList.toggle('hidden', !recentSearchOpen);
+    toggleBtn.classList.toggle('active', recentSearchOpen || recentSearch.length > 0);
+    if (recentSearchOpen) {
+      input.focus();
+    } else {
+      input.value = '';
+      document.getElementById('clearRecentSearchBtn').classList.add('hidden');
+      toggleBtn.classList.toggle('active', false);
+      pushRecentQuery({ search: '', limit: 6 });
+    }
+  });
+
+  document.getElementById('recentSearchInput').addEventListener('input', (e) => {
+    const val = String(e.target.value || '').trim();
+    document.getElementById('clearRecentSearchBtn').classList.toggle('hidden', !val);
+    document.getElementById('toggleRecentSearchBtn').classList.toggle('active', recentSearchOpen || val.length > 0);
+    if (recentSearchTimer) clearTimeout(recentSearchTimer);
+    recentSearchTimer = setTimeout(() => {
+      pushRecentQuery({ search: val, limit: 6 });
+    }, 180);
+  });
+
+  document.getElementById('clearRecentSearchBtn').addEventListener('click', () => {
+    const input = document.getElementById('recentSearchInput');
+    input.value = '';
+    document.getElementById('clearRecentSearchBtn').classList.add('hidden');
+    if (recentSearchTimer) clearTimeout(recentSearchTimer);
+    pushRecentQuery({ search: '', limit: 6 });
+    input.focus();
+  });
+
+  document.getElementById('recentPagerBtns').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pager]');
+    if (!btn || !currentSnap) return;
+    const action = btn.getAttribute('data-pager');
+    const shown = (currentSnap.recentJobs || []).length;
+    const filtered = currentSnap.filteredRunsCount != null ? currentSnap.filteredRunsCount : shown;
+    const total = currentSnap.totalRunsCount != null ? currentSnap.totalRunsCount : filtered;
+    if (action === 'more') {
+      pushRecentQuery({ limit: Math.min(5000, Math.max(recentLimit, shown) + 20) });
+    } else if (action === 'all') {
+      pushRecentQuery({ limit: Math.min(5000, Math.max(filtered, total, 50)) });
+    } else if (action === 'collapse') {
+      pushRecentQuery({ limit: 6 });
+    }
   });
 
   function jobHoverTitle(j) {
@@ -577,11 +723,7 @@ function buildStudioHtml(nonce) {
     const allJobs = (snap.activeJobs || []).concat(snap.recentJobs || []);
     if (allJobs.length === 0) return;
     const job = allJobs.find(function (j) { return j.taskId === selectedStreamTaskId; });
-    if (!job) {
-      selectedStreamTaskId = (snap.liveStream && snap.liveStream.taskId) || allJobs[0].taskId;
-      vscode.postMessage({ type: 'selectStreamTask', taskId: selectedStreamTaskId });
-      return;
-    }
+    if (!job) return;
     let feed = null;
     document.querySelectorAll('[data-stream-feed]').forEach(function (el) {
       if (el.getAttribute('data-stream-feed') === selectedStreamTaskId) feed = el;
@@ -667,11 +809,72 @@ function buildStudioHtml(nonce) {
 
   function renderRecentJobs(snap) {
     const recList = document.getElementById('recentList');
-    const recent = (snap.recentJobs || []).slice(0, 6);
+    const recent = snap.recentJobs || [];
+    const total = snap.totalRunsCount != null ? snap.totalRunsCount : recent.length;
+    const filtered = snap.filteredRunsCount != null ? snap.filteredRunsCount : recent.length;
+    const q = snap.recentQuery || { limit: recentLimit, filter: recentFilter, search: recentSearch };
+
+    recentLimit = q.limit || recentLimit;
+    recentFilter = q.filter || 'all';
+    recentSearch = q.search || '';
+
+    document.querySelectorAll('#recentFilterGroup .seg-btn').forEach((b) =>
+      b.classList.toggle('active', b.getAttribute('data-recent-filter') === recentFilter)
+    );
+    const searchInput = document.getElementById('recentSearchInput');
+    const searchWrap = document.getElementById('recentSearchWrap');
+    const searchToggle = document.getElementById('toggleRecentSearchBtn');
+    const clearBtn = document.getElementById('clearRecentSearchBtn');
+    if (document.activeElement !== searchInput && searchInput.value !== recentSearch) {
+      searchInput.value = recentSearch;
+    }
+    const showSearch = recentSearchOpen || recentSearch.length > 0;
+    searchWrap.classList.toggle('hidden', !showSearch);
+    searchToggle.classList.toggle('active', showSearch);
+    clearBtn.classList.toggle('hidden', !searchInput.value);
+
+    const countEl = document.getElementById('recentCount');
+    if (total === 0) {
+      countEl.textContent = '';
+    } else if (filtered !== total) {
+      countEl.textContent = recent.length + ' / ' + filtered + ' (共 ' + total + ')';
+    } else {
+      countEl.textContent = recent.length + ' / ' + total;
+    }
+
+    const pager = document.getElementById('recentPager');
+    const pagerMeta = document.getElementById('recentPagerMeta');
+    const pagerBtns = document.getElementById('recentPagerBtns');
+    const hasMore = recent.length < filtered;
+    const canCollapse = recent.length > 6 || (recentLimit > 6 && filtered > 6);
+    if (total === 0 || (!hasMore && !canCollapse)) {
+      pager.classList.add('hidden');
+    } else {
+      pager.classList.remove('hidden');
+      pagerMeta.textContent = '已显示 ' + recent.length + ' / ' + filtered + ' 条';
+      let btnsHtml = '';
+      if (hasMore) {
+        const remain = filtered - recent.length;
+        const step = Math.min(20, remain);
+        btnsHtml += '<button class="ghost-btn" data-pager="more">加载更多 (+' + step + ')</button>';
+        if (remain > 20) {
+          btnsHtml += '<button class="ghost-btn" data-pager="all">查看全部 (' + filtered + ')</button>';
+        }
+      }
+      if (canCollapse) {
+        btnsHtml += '<button class="ghost-btn" data-pager="collapse">收起</button>';
+      }
+      pagerBtns.innerHTML = btnsHtml;
+    }
+
     if (recent.length === 0) {
-      if (lastRecentListSig !== 'empty') {
-        lastRecentListSig = 'empty';
-        recList.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:4px 2px">暂无记录</div>';
+      const emptyKey = 'empty|' + recentFilter + '|' + recentSearch;
+      if (lastRecentListSig !== emptyKey) {
+        lastRecentListSig = emptyKey;
+        const emptyText = (recentFilter === 'issues' || recentSearch)
+          ? '没有匹配的记录'
+          : '暂无记录';
+        recList.innerHTML = '<div style="color:var(--muted);font-size:11px;padding:6px 2px">' + emptyText + '</div>';
       }
       return;
     }
@@ -681,7 +884,7 @@ function buildStudioHtml(nonce) {
       items: recent.map(function (j) {
         return [
           j.taskId, j.label, j.displayTitle, j.status, j.timeoutReason, j.model, j.turns, j.durationSeconds,
-          j.error, j.offloadHint, j.summary, j.summaryDetail, j.progressFile,
+          j.error, j.offloadHint, j.summary, j.summaryDetail, j.progressFile, j.startedAt,
         ];
       }),
       watching: recentWatching,
@@ -714,6 +917,8 @@ function buildStudioHtml(nonce) {
         ? (' · ' + (j.error.length > 52 ? j.error.slice(0, 51) + '…' : j.error))
         : '';
       const hint = j.offloadHint ? (' · ' + j.offloadHint) : errSnippet;
+      const stamp = fmtStamp(j.startedAt);
+      const stampPrefix = stamp ? (stamp + ' · ') : '';
       const tip = jobHoverTitle(j) || '点击展开事件流';
       const isWatching = streamOpen && selectedStreamTaskId === j.taskId;
       return '<div class="row-wrap">'
@@ -725,7 +930,7 @@ function buildStudioHtml(nonce) {
         + '<span class="tag">' + esc(j.model) + '</span>'
         + badgeHtml
         + '</div>'
-        + '<div class="row-sub">' + j.turns + ' 步 · ' + fmtDur(j.durationSeconds) + esc(hint) + '</div>'
+        + '<div class="row-sub">' + esc(stampPrefix) + j.turns + ' 步 · ' + fmtDur(j.durationSeconds) + esc(hint) + '</div>'
         + '</div>'
         + '<div class="btn-pair">'
         + '<button class="ghost-btn" data-stream-btn="' + esc(j.taskId) + '">流</button>'
@@ -737,32 +942,185 @@ function buildStudioHtml(nonce) {
     }).join('');
   }
 
+  function shiftDateKey(dateKey, deltaDays) {
+    const parts = String(dateKey || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return '';
+    const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
   function renderStatsBreakdown(snap) {
     if (!statsExpanded) return;
     const bucket = (statsRange === 'days30' ? snap.days30Stats : (statsRange === 'allTime' ? snap.allTimeStats : snap.days7Stats))
-      || { tasks: 0, completed: 0, timeouts: 0, turns: 0, toolCalls: 0, durationSeconds: 0, contextTokens: 0, byModel: [] };
+      || { tasks: 0, completed: 0, timeouts: 0, turns: 0, toolCalls: 0, durationSeconds: 0, contextTokens: 0, savedTokens: 0, savedTasks: 0, savingPct: null, byModel: [] };
     const okPct = bucket.tasks > 0 ? Math.round((bucket.completed / bucket.tasks) * 100) : 100;
+    const leftSummary = bucket.savedTasks > 0 && bucket.savedTokens > 0
+      ? ('省 ~' + fmtTok(bucket.savedTokens) + (bucket.savingPct != null ? ' (~' + bucket.savingPct + '%)' : '') + ' · 完成 ' + okPct + '%')
+      : ('完成率 ' + okPct + '% (' + bucket.completed + '/' + bucket.tasks + ')');
     document.getElementById('statsSummaryLine').innerHTML = \`
-      <span>完成率 \${okPct}% (\${bucket.completed}/\${bucket.tasks})</span>
-      <span>工具 \${bucket.toolCalls || 0} 次 · 耗时 \${fmtDur(bucket.durationSeconds)}</span>
+      <span>\${esc(leftSummary)}</span>
+      <span>\${bucket.tasks} 单 · 耗时 \${fmtDur(bucket.durationSeconds)}</span>
     \`;
 
     const listEl = document.getElementById('modelBreakdownList');
+    if (statsTab === 'daily') {
+      const daily7 = snap.daily7 || [];
+      const todayKey = daily7.length ? daily7[daily7.length - 1].key : '';
+      const allDays = snap.dailyAll || daily7.slice().reverse().filter((d) => d.tasks > 0);
+      let rows = allDays;
+      if (statsRange === 'days7' && daily7.length) {
+        const minKey = daily7[0].key;
+        rows = allDays.filter((d) => d.key >= minKey);
+      } else if (statsRange === 'days30' && todayKey) {
+        const minKey = shiftDateKey(todayKey, -29);
+        if (minKey) rows = allDays.filter((d) => d.key >= minKey);
+      }
+      if (!rows || rows.length === 0) {
+        listEl.innerHTML = '<div style="color:var(--muted);font-size:11px">暂无记录</div>';
+        return;
+      }
+      const maxDayTok = Math.max(1000, ...rows.map((d) => d.contextTokens || 0));
+      listEl.innerHTML = rows.map((d) => {
+        const hasSaved = d.savedTasks > 0 && d.savedTokens > 0;
+        const pctTag = d.savingPct != null ? ('<span class="kpi-pct">~' + d.savingPct + '%</span>') : '';
+        const rightMeta = hasSaved
+          ? ('<span class="day-save">省 ~' + fmtTok(d.savedTokens) + '</span>' + pctTag)
+          : ('<span>分担 ~' + fmtTok(d.contextTokens) + '</span>');
+        const fillPct = d.contextTokens > 0 ? Math.max(4, Math.round((d.contextTokens / maxDayTok) * 100)) : 2;
+        const dateText = d.label === '今日' ? (d.key.slice(5) + ' 今日') : d.key.slice(5);
+        return \`
+          <div class="model-row-stat">
+            <div class="model-row-top">
+              <span class="mono" style="font-weight:500">\${esc(dateText)} <span style="color:var(--muted);font-weight:400">· \${d.tasks} 单</span></span>
+              <span class="model-row-meta">\${rightMeta}</span>
+            </div>
+            <div class="model-track">
+              <div class="model-fill\${hasSaved ? '' : ' legacy'}" style="width:\${fillPct}%"></div>
+            </div>
+          </div>
+        \`;
+      }).join('');
+      return;
+    }
+
     if (!bucket.byModel || bucket.byModel.length === 0) {
       listEl.innerHTML = '<div style="color:var(--muted);font-size:11px">暂无记录</div>';
       return;
     }
-    listEl.innerHTML = bucket.byModel.map((m) => \`
-      <div class="model-row-stat">
-        <div class="model-row-top">
-          <span class="mono" style="font-weight:500">\${esc(m.model)}</span>
-          <span style="color:var(--muted);font-variant-numeric:tabular-nums">\${m.tasks} 单 · \${fmtTok(m.contextTokens)} (\${m.sharePct}%)</span>
+    listEl.innerHTML = bucket.byModel.map((m) => {
+      const hasSaved = m.savedTasks > 0 && m.savedTokens > 0;
+      const pctTag = m.savingPct != null ? ('<span class="kpi-pct">~' + m.savingPct + '%</span>') : '';
+      const meta = hasSaved
+        ? (m.tasks + ' 单 · <span class="day-save">省 ' + fmtTok(m.savedTokens) + '</span>' + pctTag)
+        : (m.tasks + ' 单 · ' + fmtTok(m.contextTokens) + ' (' + m.sharePct + '%)');
+      return \`
+        <div class="model-row-stat">
+          <div class="model-row-top">
+            <span class="mono" style="font-weight:500">\${esc(m.model)}</span>
+            <span class="model-row-meta">\${meta}</span>
+          </div>
+          <div class="model-track">
+            <div class="model-fill" style="width:\${Math.max(3, m.sharePct)}%"></div>
+          </div>
         </div>
-        <div class="model-track">
-          <div class="model-fill" style="width:\${Math.max(3, m.sharePct)}%"></div>
-        </div>
-      </div>
-    \`).join('');
+      \`;
+    }).join('');
+  }
+
+  function renderTelemetry(snap) {
+    const today = snap.todayStats || { tasks: 0, turns: 0, contextTokens: 0, savedTokens: 0, savedTasks: 0, savingPct: null };
+    const all = snap.allTimeStats || { tasks: 0, contextTokens: 0, savedTokens: 0, savedTasks: 0, savingPct: null };
+
+    const todayTokEl = document.getElementById('kpiTodayTok');
+    const todayPctEl = document.getElementById('kpiTodayPct');
+    const todaySubEl = document.getElementById('kpiTodaySub');
+    const todayCellEl = document.getElementById('kpiTodayCell');
+    if (today.savedTasks > 0 && today.savedTokens > 0) {
+      todayTokEl.textContent = fmtTok(today.savedTokens);
+      if (today.savingPct != null) {
+        todayPctEl.textContent = today.savingPct + '%';
+        todayPctEl.classList.remove('hidden');
+      } else {
+        todayPctEl.classList.add('hidden');
+      }
+      todaySubEl.textContent = '今日省额';
+      todayCellEl.title = '今日省 ~' + fmtTok(today.savedTokens) + ' tok'
+        + (today.savingPct != null ? (' (~' + today.savingPct + '%)') : '')
+        + ' · 分担 ~' + fmtTok(today.contextTokens) + ' tok';
+    } else {
+      todayTokEl.textContent = fmtTok(today.contextTokens);
+      todayPctEl.classList.add('hidden');
+      todaySubEl.textContent = '今日分担 tok';
+      todayCellEl.title = '今日分担 ~' + fmtTok(today.contextTokens) + ' tok';
+    }
+
+    document.getElementById('kpiTodayTasks').textContent = today.tasks + ' 单';
+    document.getElementById('kpiTodayTurns').textContent = '今日 ' + today.turns + ' 步';
+    document.getElementById('kpiAllTok').textContent = fmtTok(all.contextTokens);
+    document.getElementById('kpiAllTasks').textContent = '累计 ' + all.tasks + ' 单';
+    document.getElementById('kpiAllCell').title = all.savedTasks > 0 && all.savedTokens > 0
+      ? ('累计分担 ~' + fmtTok(all.contextTokens) + ' tok (' + all.tasks + ' 单) · 已统计省额 ~' + fmtTok(all.savedTokens) + ' tok' + (all.savingPct != null ? ' (~' + all.savingPct + '%)' : ''))
+      : ('累计分担 ~' + fmtTok(all.contextTokens) + ' tok (' + all.tasks + ' 单)');
+
+    const daily7 = snap.daily7 || [];
+    if (!selectedDayKey || !daily7.some((d) => d.key === selectedDayKey)) {
+      const latestActive = daily7.slice().reverse().find((d) => d.tasks > 0);
+      selectedDayKey = (latestActive && latestActive.key) || (daily7.length ? daily7[daily7.length - 1].key : '');
+    }
+
+    const maxDay = Math.max(1000, ...daily7.map((d) => d.contextTokens || 0));
+    document.getElementById('barsChart').innerHTML = daily7.map((d) => {
+      const hasPct = d.savingPct != null;
+      const hasSaved = d.savedTasks > 0 && d.savedTokens > 0;
+      const topVal = hasPct ? (d.savingPct + '%') : (d.contextTokens > 0 ? fmtTok(d.contextTokens) : '');
+      const h = d.contextTokens > 0 ? Math.max(14, Math.round((d.contextTokens / maxDay) * 100)) : 6;
+      const tip = hasSaved
+        ? (d.key + ' · ' + d.tasks + ' 单 · 省 ~' + fmtTok(d.savedTokens) + ' tok' + (hasPct ? ' (~' + d.savingPct + '%)' : ''))
+        : (d.key + ' · ' + d.tasks + ' 单 · 分担 ~' + fmtTok(d.contextTokens) + ' tok');
+      const cls = 'bar-col'
+        + (d.contextTokens === 0 ? ' zero' : '')
+        + (hasPct ? ' has-pct' : '')
+        + (d.key === selectedDayKey ? ' selected' : '');
+      return \`
+        <button type="button" class="\${cls}" data-day-key="\${esc(d.key)}" title="\${esc(tip)}">
+          <span class="bar-val\${hasPct ? ' pct' : ''}">\${esc(topVal)}</span>
+          <span class="bar-slot"><span class="bar-rect" style="height:\${h}%"></span></span>
+          <span class="bar-lbl">\${esc(d.label)}</span>
+        </button>\`;
+    }).join('');
+
+    const detailEl = document.getElementById('dayDetailBar');
+    const selectedDay = daily7.find((d) => d.key === selectedDayKey);
+    if (!selectedDay) {
+      detailEl.classList.add('hidden');
+    } else {
+      detailEl.classList.remove('hidden');
+      const dayTitle = selectedDay.label === '今日'
+        ? ('今日 (' + selectedDay.key.slice(5) + ')')
+        : selectedDay.key.slice(5);
+      if (selectedDay.tasks === 0) {
+        detailEl.innerHTML = \`
+          <span class="day-detail-left"><strong>\${esc(dayTitle)}</strong></span>
+          <span class="day-detail-right" style="color:var(--muted)">当日无任务</span>
+        \`;
+      } else if (selectedDay.savedTasks > 0 && selectedDay.savedTokens > 0) {
+        const pctBadge = selectedDay.savingPct != null ? ('<span class="kpi-pct">~' + selectedDay.savingPct + '%</span>') : '';
+        detailEl.innerHTML = \`
+          <span class="day-detail-left"><strong>\${esc(dayTitle)}</strong> · \${selectedDay.tasks} 单 · \${selectedDay.turns} 步</span>
+          <span class="day-detail-right"><span class="day-save">省 ~\${fmtTok(selectedDay.savedTokens)}</span>\${pctBadge}</span>
+        \`;
+      } else {
+        detailEl.innerHTML = \`
+          <span class="day-detail-left"><strong>\${esc(dayTitle)}</strong> · \${selectedDay.tasks} 单 · \${selectedDay.turns} 步</span>
+          <span class="day-detail-right" style="color:var(--muted)">分担 ~\${fmtTok(selectedDay.contextTokens)} tok</span>
+        \`;
+      }
+    }
+
+    renderStatsBreakdown(snap);
   }
 
   function render(snap) {
@@ -770,7 +1128,8 @@ function buildStudioHtml(nonce) {
     renderHeaderAndQueue(snap);
 
     // Pending Worktrees
-    const pending = (snap.recentJobs || []).filter(
+    const pendingSource = Array.isArray(snap.pendingWorktrees) ? snap.pendingWorktrees : (snap.recentJobs || []);
+    const pending = pendingSource.filter(
       (j) => j.hasPendingWorktree && !j.isRunning && j.status !== 'running'
     );
     const visiblePending = pending.slice(0, 4);
@@ -816,25 +1175,7 @@ function buildStudioHtml(nonce) {
       wtCard.classList.add('hidden');
     }
 
-    // KPIs & 7-Day Chart
-    document.getElementById('kpiTodayTok').textContent = fmtTok(snap.todayStats.contextTokens);
-    document.getElementById('kpiTodayTasks').textContent = snap.todayStats.tasks + ' 单';
-    document.getElementById('kpiTodayTurns').textContent = '今日 ' + snap.todayStats.turns + ' 步';
-    document.getElementById('kpiAllTok').textContent = fmtTok(snap.allTimeStats.contextTokens);
-    document.getElementById('kpiAllTasks').textContent = '累计 ' + snap.allTimeStats.tasks + ' 单';
-
-    const maxDay = Math.max(1000, ...(snap.daily7 || []).map((d) => d.contextTokens || 0));
-    document.getElementById('barsChart').innerHTML = (snap.daily7 || []).map((d) => {
-      const h = d.contextTokens > 0 ? Math.max(12, Math.round((d.contextTokens / maxDay) * 100)) : 5;
-      const tip = d.key + ' · ' + d.tasks + ' 单 / ' + fmtTok(d.contextTokens) + ' tok';
-      return \`
-        <div class="bar-col \${d.contextTokens === 0 ? 'zero' : ''}" title="\${esc(tip)}">
-          <div class="bar-rect" style="height:\${h}%"></div>
-          <div class="bar-lbl">\${esc(d.label)}</div>
-        </div>\`;
-    }).join('');
-    renderStatsBreakdown(snap);
-
+    renderTelemetry(snap);
     renderRecentJobs(snap);
     renderLiveStream(snap);
   }

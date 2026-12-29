@@ -1,16 +1,26 @@
+import asyncio
 import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from ligong import cli as cli_module
 from ligong.backends import get_backend, resolve_backend_name
 from ligong.cli import build_parser, main
-from ligong.config import _resolve_model, _resolve_reasoning_effort
+from ligong.config import (
+    SESSION_MUTE_TTL_SECONDS,
+    _resolve_model,
+    _resolve_reasoning_effort,
+    is_session_disabled,
+    read_disabled_sessions,
+)
 from ligong.hooks import dispatch_hook_payload
+from ligong.server import _prepare_task_record
 from ligong.setup import (
     ANTIGRAVITY_PLUGIN_NAME,
     LIGONG_MCP_END,
@@ -433,6 +443,240 @@ class TestSetupBrain(unittest.TestCase):
             parser = build_parser()
             for prof in ("heavy", "balanced", "eco"):
                 self.assertEqual(parser.parse_args(["mode", prof]).target, prof)
+
+
+    def test_setup_templates_document_session_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            res = setup_brain("antigravity", home_dir=home)
+            self.assertTrue(res["ok"])
+            setup_brain("codex", home_dir=home)
+            setup_brain("claude", home_dir=home)
+            for rel in (
+                ".gemini/GEMINI.md",
+                ".gemini/config/skills/qoder-worker/SKILL.md",
+                ".codex/AGENTS.md",
+                ".codex/skills/qoder-worker/SKILL.md",
+                ".claude/CLAUDE.md",
+            ):
+                content = (home / rel).read_text(encoding="utf-8")
+                self.assertIn("ligong session off", content, rel)
+                self.assertIn("ligong session on", content, rel)
+            paused = home / ".gemini" / "GEMINI.md"
+            set_global_mode(False, home_dir=home, env={})
+            self.assertIn("ligong session off", paused.read_text(encoding="utf-8"))
+
+
+class TestSessionCLI(unittest.TestCase):
+    def test_session_off_on_status_list_and_all_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "profile": "eco",
+                        "default_model": "CustomModel",
+                        "path_rules": [{"path": "personal", "action": "disable"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            base_env = {
+                "LIGONG_STATE_FILE": str(state_file),
+                "ANTIGRAVITY_CONVERSATION_ID": "conv-muted",
+            }
+
+            def _run(argv: list[str], env: dict[str, str]):
+                buf = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    redirect_stdout(buf),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    main(argv)
+                return cm.exception.code, json.loads(buf.getvalue())
+
+            rc, payload = _run(["session", "off"], base_env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                payload,
+                {
+                    "ok": True,
+                    "session_id": "conv-muted",
+                    "session_enabled": False,
+                    "disabled_sessions_count": 1,
+                },
+            )
+            self.assertTrue(is_session_disabled("conv-muted", env=base_env))
+            self.assertFalse(is_session_disabled("conv-other", env=base_env))
+
+            # Preserves other state keys
+            stored = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertTrue(stored["enabled"])
+            self.assertEqual(stored["profile"], "eco")
+            self.assertEqual(stored["default_model"], "CustomModel")
+            self.assertEqual(stored["path_rules"], [{"path": "personal", "action": "disable"}])
+            self.assertIn("conv-muted", stored["disabled_sessions"])
+
+            # status (default) and list
+            for argv in (["session"], ["session", "status"], ["session", "list"]):
+                rc, payload = _run(argv, base_env)
+                self.assertEqual(rc, 0)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["current_session_id"], "conv-muted")
+                self.assertFalse(payload["session_enabled"])
+                self.assertEqual(payload["disabled_sessions"], ["conv-muted"])
+
+            # Isolation: conv-other remains enabled and can be muted independently
+            other_env = {**base_env, "ANTIGRAVITY_CONVERSATION_ID": "conv-other"}
+            rc, payload = _run(["session", "status"], other_env)
+            self.assertEqual(rc, 0)
+            self.assertTrue(payload["session_enabled"])
+            self.assertEqual(payload["disabled_sessions"], ["conv-muted"])
+
+            rc, payload = _run(["session", "off"], other_env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload["session_id"], "conv-other")
+            self.assertEqual(payload["disabled_sessions_count"], 2)
+
+            # Explicit --id unmutes only that session
+            rc, payload = _run(["session", "on", "--id", "conv-muted"], other_env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(payload["session_id"], "conv-muted")
+            self.assertTrue(payload["session_enabled"])
+            self.assertEqual(payload["disabled_sessions_count"], 1)
+            self.assertFalse(is_session_disabled("conv-muted", env=base_env))
+            self.assertTrue(is_session_disabled("conv-other", env=base_env))
+
+            # on --all clears everything even without an active session ID
+            rc, payload = _run(
+                ["session", "on", "--all"], {"LIGONG_STATE_FILE": str(state_file)}
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["session_enabled"])
+            self.assertTrue(payload.get("cleared_all"))
+            self.assertEqual(payload["disabled_sessions_count"], 0)
+            self.assertEqual(payload["disabled_sessions"], [])
+            self.assertEqual(read_disabled_sessions(env=base_env), {})
+            self.assertEqual(
+                json.loads(state_file.read_text(encoding="utf-8"))["default_model"],
+                "CustomModel",
+            )
+
+            # No active session ID -> actionable error and rc=2 for off/on
+            bare_env = {"LIGONG_STATE_FILE": str(state_file)}
+            for argv in (["session", "off"], ["session", "on"]):
+                rc, payload = _run(argv, bare_env)
+                self.assertEqual(rc, 2, argv)
+                self.assertFalse(payload["ok"])
+                self.assertEqual(
+                    payload["error"],
+                    "No active session ID detected (set ANTIGRAVITY_CONVERSATION_ID or pass --id <session_id>)",
+                )
+
+            # status without active ID reports current_session_id=None and enabled
+            rc, payload = _run(["session"], bare_env)
+            self.assertEqual(rc, 0)
+            self.assertIsNone(payload["current_session_id"])
+            self.assertTrue(payload["session_enabled"])
+
+    def test_session_mute_ttl_pruning(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "disabled_sessions": {
+                            "conv-old": time.time() - SESSION_MUTE_TTL_SECONDS - 5,
+                            "conv-fresh": time.time(),
+                            "invalid id!": time.time(),
+                            "conv-bad-ts": "not-a-timestamp",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+            self.assertEqual(set(read_disabled_sessions(env=env)), {"conv-fresh"})
+            self.assertFalse(is_session_disabled("conv-old", env=env))
+            self.assertTrue(is_session_disabled("conv-fresh", env=env))
+
+    def test_session_mute_hard_blocks_prepare_and_start(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            work_dir = root / "proj"
+            work_dir.mkdir()
+            runs_dir = root / "runs"
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "disabled_sessions": {"conv-muted": time.time()},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "LIGONG_STATE_FILE": str(state_file),
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "ANTIGRAVITY_CONVERSATION_ID": "conv-muted",
+                "QODERCLI_BIN": "/nonexistent/qodercli",
+            }
+            with mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(ValueError) as ctx:
+                    asyncio.run(
+                        _prepare_task_record(
+                            "do work",
+                            str(work_dir),
+                            use_worktree=False,
+                            worktree_name=None,
+                            model="Auto",
+                            backend="qoder",
+                        )
+                    )
+                err = str(ctx.exception)
+                self.assertIn("Session Off", err)
+                self.assertIn("conv-muted", err)
+                self.assertIn("ligong session on", err)
+
+                parser = build_parser()
+                args = parser.parse_args(
+                    ["start", "--cwd", str(work_dir), "--no-worktree", "do work"]
+                )
+                buf = io.StringIO()
+                with (
+                    mock.patch.object(cli_module, "check_recursion_guard", return_value=None),
+                    redirect_stdout(buf),
+                ):
+                    rc = asyncio.run(cli_module._cmd_start(args))
+                self.assertEqual(rc, 2)
+                payload = json.loads(buf.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertIn("Session Off", payload["error"])
+                self.assertIn("conv-muted", payload["error"])
+                self.assertFalse(runs_dir.exists())
+
+                # Another (unmuted) conversation can still prepare tasks
+                with mock.patch.dict(
+                    os.environ, {**env, "ANTIGRAVITY_CONVERSATION_ID": "conv-other"}, clear=True
+                ):
+                    rec = asyncio.run(
+                        _prepare_task_record(
+                            "do work",
+                            str(work_dir),
+                            use_worktree=False,
+                            worktree_name=None,
+                            model="Auto",
+                            backend="qoder",
+                            task_id="q-other1",
+                        )
+                    )
+                    self.assertEqual(rec.task_id, "q-other1")
 
 
 if __name__ == "__main__":

@@ -84,6 +84,10 @@ function escapeMd(text) {
     .replace(/`/g, "'");
 }
 
+function escapeMdPlain(text) {
+  return escapeMd(text).replace(/~/g, "\\~");
+}
+
 function cmdUri(command, argObj) {
   if (argObj === undefined) return `command:${command}`;
   return `command:${command}?${encodeURIComponent(JSON.stringify([argObj]))}`;
@@ -120,9 +124,12 @@ function buildHoverMarkdown(snapshot) {
   md.appendMarkdown(`$(sliders) 分工：${profileLinks}\n\n`);
 
   if (snapshot.todayStats.tasks > 0 || snapshot.allTimeStats.tasks > 0) {
+    const todayDetail = snapshot.todayStats.savedTasks > 0 && snapshot.todayStats.savedTokens > 0
+      ? `省 **\\~${formatTokenShort(snapshot.todayStats.savedTokens)}**${snapshot.todayStats.savingPct != null ? ` (\\~${snapshot.todayStats.savingPct}%)` : ""}`
+      : `**\\~${formatTokenShort(snapshot.todayStats.contextTokens)}**`;
     md.appendMarkdown(
-      `$(graph) 今日：${snapshot.todayStats.tasks} 单 (**~${formatTokenShort(snapshot.todayStats.contextTokens)}**) &nbsp;·&nbsp; ` +
-      `累计：~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok &nbsp;·&nbsp; [明细](${cmdUri("ligong.showStats")})\n\n`
+      `$(graph) 今日：${snapshot.todayStats.tasks} 单 (${todayDetail}) &nbsp;·&nbsp; ` +
+      `累计：\\~${formatTokenShort(snapshot.allTimeStats.contextTokens)} tok &nbsp;·&nbsp; [明细](${cmdUri("ligong.showStats")})\n\n`
     );
   }
 
@@ -145,7 +152,9 @@ function buildHoverMarkdown(snapshot) {
     md.appendMarkdown(`_当前无运行中的任务_\n\n`);
   }
 
-  const pendingWorktrees = snapshot.recentJobs.filter((j) => j.hasPendingWorktree);
+  const pendingWorktrees = Array.isArray(snapshot.pendingWorktrees)
+    ? snapshot.pendingWorktrees
+    : snapshot.recentJobs.filter((j) => j.hasPendingWorktree);
   if (pendingWorktrees.length > 0) {
     md.appendMarkdown(`**待处理分支 (${pendingWorktrees.length})**\n\n`);
     for (const job of pendingWorktrees.slice(0, 3)) {
@@ -160,7 +169,7 @@ function buildHoverMarkdown(snapshot) {
     md.appendMarkdown(`**最近记录**\n\n`);
     for (const job of snapshot.recentJobs.slice(0, 3)) {
       const icon = job.status === "completed" ? "$(check)" : job.status === "timeout" ? "$(clock)" : "$(error)";
-      const hint = job.offloadHint ? ` · ${escapeMd(job.offloadHint)}` : "";
+      const hint = job.offloadHint ? ` · ${escapeMdPlain(job.offloadHint)}` : "";
       md.appendMarkdown(
         `- ${icon} \`${escapeMd(job.label)}\` (\`${escapeMd(job.model)}\`) — ${job.turns}步 / ${formatDurationShort(job.durationSeconds)}${hint} · [Trace](${cmdUri("ligong.openProgress", job.progressFile)})\n`
       );
@@ -182,7 +191,21 @@ function activate(context) {
 
   const { stateFile, runsDir, modelsCacheFile } = resolvePaths();
   let focusedStreamTaskId = null;
-  let lastSnapshot = readSnapshot();
+  let recentLimit = 6;
+  let recentFilter = "all";
+  let recentSearch = "";
+
+  function snapshotOpts(overrides = {}) {
+    return {
+      streamTaskId: focusedStreamTaskId,
+      recentLimit,
+      recentFilter,
+      recentSearch,
+      ...overrides,
+    };
+  }
+
+  let lastSnapshot = readSnapshot(snapshotOpts());
   let lastBarText = "";
   let lastBarTone = "";
   let lastTooltipSig = "";
@@ -278,7 +301,8 @@ function activate(context) {
         return;
       }
       const snap = readSnapshot({ streamTaskId: focusedStreamTaskId });
-      const pending = snap.recentJobs.filter(
+      const source = Array.isArray(snap.pendingWorktrees) ? snap.pendingWorktrees : (snap.recentJobs || []);
+      const pending = source.filter(
         (j) =>
           requested.has(j.taskId) &&
           j.hasPendingWorktree &&
@@ -350,8 +374,22 @@ function activate(context) {
     switch (msg.type) {
       case "ready":
         maybeAutoRefreshModelsOnce();
-        postToWebviews({ type: "snapshot", snapshot: readSnapshot({ streamTaskId: focusedStreamTaskId }) });
+        postToWebviews({ type: "snapshot", snapshot: readSnapshot(snapshotOpts()) });
         break;
+      case "setRecentQuery": {
+        if (msg.limit != null) {
+          const n = Number(msg.limit);
+          if (Number.isFinite(n)) recentLimit = Math.max(6, Math.min(5000, Math.round(n)));
+        }
+        if (msg.filter === "all" || msg.filter === "issues") {
+          recentFilter = msg.filter;
+        }
+        if (typeof msg.search === "string") {
+          recentSearch = msg.search.trim().slice(0, 120);
+        }
+        render();
+        break;
+      }
       case "toggleMode":
         vscode.commands.executeCommand("ligong.toggleMode");
         break;
@@ -440,10 +478,10 @@ function activate(context) {
   }
 
   function render() {
-    lastSnapshot = readSnapshot({ streamTaskId: focusedStreamTaskId });
+    lastSnapshot = readSnapshot(snapshotOpts());
     const showToday = vscode.workspace
       .getConfiguration("ligong")
-      .get("showTodaySavingsInStatusBar", true);
+      .get("showTodaySavingsInStatusBar", false);
     const pres = formatStatusBarPresentation(lastSnapshot, showToday);
 
     if (pres.text !== lastBarText) {

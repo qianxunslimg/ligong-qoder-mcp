@@ -11,8 +11,12 @@ from .backends import get_backend, resolve_backend_name
 from .cli_output import print_json
 from .config import (
     get_state_file_path,
+    is_session_disabled,
+    read_disabled_sessions,
     read_path_rules,
     remove_path_rule,
+    resolve_current_session_id,
+    set_session_disabled,
     upsert_path_rule,
 )
 from .hooks import run_stdio_hook
@@ -77,6 +81,72 @@ async def cmd_rules(args: argparse.Namespace) -> int:
     else:
         rules = read_path_rules()
     print_json({"ok": True, "state_file": str(state_file), "path_rules": rules})
+    return 0
+
+
+async def cmd_session(args: argparse.Namespace) -> int:
+    action = getattr(args, "session_action", None) or "status"
+    sid = resolve_current_session_id(getattr(args, "id", None))
+    if action == "off":
+        if not sid:
+            print_json(
+                {
+                    "ok": False,
+                    "error": "No active session ID detected (set ANTIGRAVITY_CONVERSATION_ID or pass --id <session_id>)",
+                }
+            )
+            return 2
+        res = set_session_disabled(sid, True)
+        print_json(
+            {
+                "ok": True,
+                "session_id": sid,
+                "session_enabled": False,
+                "disabled_sessions_count": res["disabled_sessions_count"],
+            }
+        )
+        return 0
+    if action == "on":
+        if getattr(args, "all", False):
+            res = set_session_disabled(sid or None, False, clear_all=True)
+            print_json(
+                {
+                    "ok": True,
+                    "session_id": sid or None,
+                    "session_enabled": True,
+                    "cleared_all": True,
+                    "disabled_sessions": res["disabled_sessions"],
+                    "disabled_sessions_count": res["disabled_sessions_count"],
+                }
+            )
+            return 0
+        if not sid:
+            print_json(
+                {
+                    "ok": False,
+                    "error": "No active session ID detected (set ANTIGRAVITY_CONVERSATION_ID or pass --id <session_id>)",
+                }
+            )
+            return 2
+        res = set_session_disabled(sid, False)
+        print_json(
+            {
+                "ok": True,
+                "session_id": sid,
+                "session_enabled": True,
+                "disabled_sessions_count": res["disabled_sessions_count"],
+            }
+        )
+        return 0
+    disabled_sessions = read_disabled_sessions()
+    print_json(
+        {
+            "ok": True,
+            "current_session_id": sid or None,
+            "session_enabled": not is_session_disabled(sid),
+            "disabled_sessions": sorted(disabled_sessions.keys()),
+        }
+    )
     return 0
 
 

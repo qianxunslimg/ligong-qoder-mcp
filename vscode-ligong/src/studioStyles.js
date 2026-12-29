@@ -225,6 +225,12 @@ const STUDIO_CSS = `
     color: var(--muted); display: grid; place-items: center; flex-shrink: 0;
     transition: all 0.14s ease;
   }
+  .icon-btn.sm { width: 22px; height: 22px; border-radius: 5px; }
+  .icon-btn.active {
+    color: var(--sky);
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.10);
+  }
   .icon-btn:hover { color: var(--fg); border-color: var(--border-strong); }
   .icon-btn.spinning svg { animation: spin 0.8s linear infinite; color: var(--sky); }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -356,32 +362,101 @@ const STUDIO_CSS = `
   /* 3. Telemetry & Bar Chart */
   .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 9px; }
   .kpi-cell {
-    padding: 7px 8px; border-radius: 6px;
+    padding: 7px 8px; border-radius: 6px; min-width: 0;
     background: var(--surface-subtle); border: 1px solid var(--border);
   }
-  .kpi-num { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi-val-row { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+  .kpi-num { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; }
   .kpi-num.accent { color: #34d399; }
-  .kpi-sub { font-size: 10px; color: var(--muted); margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .kpi-pct {
+    font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums;
+    padding: 0 5px; border-radius: 999px; line-height: 1.5;
+    background: rgba(16, 185, 129, 0.14); color: #34d399;
+    white-space: nowrap;
+  }
+  .kpi-sub {
+    font-size: 10px; color: var(--muted); margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
   .chart-bars {
-    display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px;
-    align-items: end; height: 44px; padding-top: 4px;
+    display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px;
+    align-items: stretch; height: 66px; padding-top: 2px;
   }
-  .bar-col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .bar-col {
+    appearance: none; border: none; background: transparent;
+    cursor: pointer; border-radius: 6px; padding: 3px 2px 3px;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    height: 100%; min-width: 0; color: inherit; font-family: inherit;
+    transition: background 0.14s ease;
+  }
+  .bar-col:hover { background: rgba(148, 163, 184, 0.08); }
+  .bar-col.selected {
+    background: rgba(148, 163, 184, 0.11);
+  }
+  .bar-val {
+    font-size: 9px; line-height: 1.1; min-height: 10px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .bar-val.pct { color: #34d399; font-weight: 500; opacity: 0.88; }
+  .bar-col.selected .bar-val.pct { opacity: 1; font-weight: 600; }
+  .bar-slot {
+    flex: 1; width: 100%; min-height: 18px;
+    display: flex; align-items: flex-end; justify-content: center;
+  }
   .bar-rect {
-    width: 100%; max-width: 18px; min-height: 2px; border-radius: 3px;
-    background: rgba(52, 211, 153, 0.72);
-    transition: height 0.25s ease;
+    width: 100%; max-width: 16px; min-height: 3px; border-radius: 3px 3px 2px 2px;
+    background: rgba(52, 211, 153, 0.36);
+    transition: height 0.25s ease, background 0.15s ease;
   }
+  .bar-col.has-pct .bar-rect { background: rgba(16, 185, 129, 0.54); }
+  .bar-col:hover .bar-rect { background: rgba(52, 211, 153, 0.78); }
+  .bar-col.selected .bar-rect { background: #34d399; }
   .bar-col.zero .bar-rect { background: rgba(148, 163, 184, 0.16); }
-  .bar-lbl { font-size: 9.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar-lbl { font-size: 9.5px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .bar-col.selected .bar-lbl { color: var(--fg); font-weight: 600; }
 
+  .day-detail {
+    margin-top: 7px; padding: 6px 8px; border-radius: 6px;
+    background: var(--surface-subtle); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-variant-numeric: tabular-nums;
+  }
+  .day-detail-left {
+    min-width: 0; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .day-detail-left strong { color: var(--fg); font-weight: 600; }
+  .day-detail-right { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .day-save { color: #34d399; font-weight: 600; }
+
+  .breakdown-list {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: 220px; overflow-y: auto; padding-right: 2px;
+  }
   .model-row-stat { display: flex; flex-direction: column; gap: 3px; }
-  .model-row-top { display: flex; justify-content: space-between; font-size: 11px; }
+  .model-row-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; }
+  .model-row-meta {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0;
+  }
   .model-track { height: 4px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); overflow: hidden; }
   .model-fill { height: 100%; border-radius: 999px; background: #34d399; }
+  .model-fill.legacy { background: rgba(52, 211, 153, 0.48); }
 
   /* 4. Compact Lists (Worktrees & Recent Runs) */
+  .sec-title-group { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .recent-controls { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .search-row {
+    display: flex; align-items: center; gap: 5px; margin-bottom: 8px;
+  }
+  .search-input { padding: 4px 8px; font-size: 11px; }
+  .pager-bar {
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  }
   .list { display: flex; flex-direction: column; gap: 5px; }
   .row-wrap { display: flex; flex-direction: column; gap: 5px; }
   .row-item {

@@ -8,8 +8,11 @@ from ligong.cli import build_parser
 from ligong.server import TaskRecord, _ingest_stream_line, _publish
 from ligong.stats import (
     estimate_tokens,
+    format_offload_summary,
     format_stats_report,
     load_stats,
+    read_antigravity_turn_info,
+    record_batch_offload,
     record_task_stats,
     summarize_brain_transcripts,
     summarize_codex_sessions,
@@ -563,15 +566,15 @@ class TestOffloadSummary(unittest.TestCase):
                 read_antigravity_turn_tokens(conversation_id=conv_id, app_data_dir=app_dir),
                 2800,
             )
-            # With since_ts=06:45:30Z -> preserves 06:45:14Z initiating turn + mid-run check (19,200 + 2,800 = 22,000)
-            self.assertEqual(
-                read_antigravity_turn_tokens(
-                    conversation_id=conv_id,
-                    app_data_dir=app_dir,
-                    since_ts=batch_start_ts,
-                ),
-                22000,
+            # With since_ts=06:45:30Z -> anchors to 06:45:14Z initiating turn (19,200) and stops
+            # before the subsequent separate USER_INPUT at 06:49:23Z so unrelated later turns don't pollute it.
+            tokens_turn, anchor_turn = read_antigravity_turn_info(
+                conversation_id=conv_id,
+                app_data_dir=app_dir,
+                since_ts=batch_start_ts,
             )
+            self.assertEqual(tokens_turn, 19200)
+            self.assertTrue(anchor_turn and anchor_turn.startswith(f"{conv_id}:"))
 
             # Prefix-cache cold-start spike after long idle in an old session (e.g. 466k input, 0 cache_read)
             # must be discounted to realistic fresh input rather than distorting the turn denominator by 20x.
@@ -682,6 +685,72 @@ class TestOffloadSummary(unittest.TestCase):
                 self.assertEqual(b_full["usage"]["offload_scope"], "batch_subtask")
                 self.assertIn("子任务分担 ~", b_full["usage"]["offload_hint"])
                 self.assertNotIn("本轮省", b_full["usage"]["offload_hint"])
+                self.assertTrue(b_full["usage"].get("turn_anchor"))
+
+    def test_record_batch_offload_reconciles_proportional_brain_shares(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            sf = Path(d) / "stats.jsonl"
+            record_task_stats(
+                {
+                    "task_id": "q-other",
+                    "status": "completed",
+                    "model": "Auto",
+                    "estimated_saved_tokens": 20000,
+                    "estimated_saving_pct": 60,
+                    "offload_scope": "turn",
+                },
+                stats_file=sf,
+            )
+            record_task_stats(
+                {
+                    "task_id": "q-b1",
+                    "status": "completed",
+                    "model": "Auto",
+                    "estimated_saved_tokens": 60000,
+                    "estimated_saving_pct": None,
+                    "offload_scope": "batch_subtask",
+                },
+                stats_file=sf,
+            )
+            record_task_stats(
+                {
+                    "task_id": "q-b2",
+                    "status": "completed",
+                    "model": "Sonus",
+                    "estimated_saved_tokens": 40000,
+                    "estimated_saving_pct": None,
+                    "offload_scope": "batch_subtask",
+                },
+                stats_file=sf,
+            )
+            batch_offload = format_offload_summary(
+                104000,
+                4000,
+                source="batch_aggregate",
+                brain_turn_tokens=20000,
+            )
+            # saved=100k, brain_turn_est=20k+4k+4k=28k -> 100/128 = 78%
+            self.assertEqual(batch_offload["estimated_saving_pct"], 78)
+            patched = record_batch_offload(
+                ["q-b1", "q-b2"],
+                batch_offload,
+                turn_anchor="conv1:12345",
+                stats_file=sf,
+            )
+            self.assertEqual(patched, 2)
+            rows = {r["task_id"]: r for r in load_stats(stats_file=sf)}
+            self.assertEqual(rows["q-other"]["offload_scope"], "turn")
+            self.assertEqual(rows["q-other"]["estimated_saving_pct"], 60)
+            self.assertEqual(rows["q-b1"]["offload_scope"], "batch_turn")
+            self.assertEqual(rows["q-b1"]["estimated_saving_pct"], 78)
+            self.assertEqual(rows["q-b1"]["turn_anchor"], "conv1:12345")
+            self.assertEqual(rows["q-b2"]["offload_scope"], "batch_turn")
+            self.assertEqual(rows["q-b2"]["estimated_saving_pct"], 78)
+            # Proportional shares sum to exact whole-batch brain_turn_est_tokens (28,000)
+            self.assertEqual(
+                rows["q-b1"]["brain_turn_share_tokens"] + rows["q-b2"]["brain_turn_share_tokens"],
+                28000,
+            )
 
 
 if __name__ == "__main__":
