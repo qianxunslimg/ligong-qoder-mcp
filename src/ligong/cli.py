@@ -936,7 +936,12 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
     read_only_ready = False
     read_only_error: str | None = None
     if not bwrap_bin:
-        read_only_error = "bubblewrap (bwrap) not found on PATH"
+        is_wsl = bool(os.environ.get("WSL_DISTRO_NAME"))
+        read_only_error = (
+            "bubblewrap (bwrap) not found on PATH (in WSL2, run: sudo apt update && sudo apt install -y bubblewrap)"
+            if is_wsl
+            else "bubblewrap (bwrap) not found on PATH"
+        )
     else:
         true_bin = shutil.which("true") or "/bin/true"
         b_rc, _, b_err = await _probe_cmd(

@@ -163,7 +163,7 @@ def build_vsix(out_path: Path | None = None) -> Path:
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="&gt;=1.85.0" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value="" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value="" />
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui,workspace" />
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace" />
     </Properties>
     <License>extension/LICENSE.txt</License>
     <Icon>extension/media/icon.png</Icon>

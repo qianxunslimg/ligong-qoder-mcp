@@ -40,10 +40,25 @@ function resolveLigongBin() {
   return "ligong";
 }
 
+function buildCliEnv() {
+  const env = { ...process.env };
+  const localBin = path.join(os.homedir(), ".local", "bin");
+  const curPath = env.PATH || "";
+  const parts = curPath.split(path.delimiter).filter(Boolean);
+  if (fs.existsSync(localBin) && !parts.includes(localBin)) {
+    env.PATH = curPath ? `${localBin}${path.delimiter}${curPath}` : localBin;
+  }
+  return env;
+}
+
 function runLigongCli(args) {
   const bin = resolveLigongBin();
   return new Promise((resolve, reject) => {
-    cp.execFile(bin, args, { timeout: 20000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+    cp.execFile(
+      bin,
+      args,
+      { timeout: 20000, maxBuffer: 2 * 1024 * 1024, env: buildCliEnv() },
+      (err, stdout, stderr) => {
       let parsed = null;
       try {
         parsed = stdout && stdout.trim() ? JSON.parse(stdout) : null;

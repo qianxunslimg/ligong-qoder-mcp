@@ -73,7 +73,7 @@ flowchart LR
 <a id="quickstart"></a>
 ## Quick Start
 
-Requires Python `>= 3.10`, [`uv`](https://docs.astral.sh/uv/), and a logged-in `qodercli` (or `codex`); `--read-only` also needs Linux + `bwrap`.
+Requires Python `>= 3.10`, [`uv`](https://docs.astral.sh/uv/), and a logged-in `qodercli` (or `codex`); `--read-only` also needs Linux + `bwrap` (on Windows, use **WSL2** with `bubblewrap` installed and keep repos on the WSL ext4 filesystem under `~/` rather than `/mnt/c`).
 
 ### Option 1: Let Your AI Install It (Recommended)
 

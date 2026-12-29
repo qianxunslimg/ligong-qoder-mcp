@@ -73,7 +73,7 @@ flowchart LR
 <a id="quickstart"></a>
 ## 快速开始
 
-需要 Python `>= 3.10`、[`uv`](https://docs.astral.sh/uv/) 及已登录的 `qodercli`（或 `codex`）；`--read-only` 另需 Linux + `bwrap`。
+需要 Python `>= 3.10`、[`uv`](https://docs.astral.sh/uv/) 及已登录的 `qodercli`（或 `codex`）；`--read-only` 另需 Linux + `bwrap`（Windows 用户请用 **WSL2**，安装 `bubblewrap` 并将代码仓放在 WSL 原生目录 `~/` 下而非 `/mnt/c`）。
 
 ### 方式一：发给 AI 一键安装（推荐）
 

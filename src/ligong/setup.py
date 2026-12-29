@@ -904,6 +904,43 @@ def setup_brain(
     }
 
 
+def _find_remote_editor_cli(home: Path, cli_name: str) -> str | None:
+    """Locate the newest VS Code / Cursor / Windsurf remote-cli inside WSL / Remote-SSH."""
+    server_dirs = {
+        "code": home / ".vscode-server" / "bin",
+        "cursor": home / ".cursor-server" / "bin",
+        "windsurf": home / ".windsurf-server" / "bin",
+    }
+    base = server_dirs.get(cli_name)
+    if not base or not base.is_dir():
+        return None
+    candidates: list[tuple[float, Path]] = []
+    try:
+        for commit_dir in base.iterdir():
+            if not commit_dir.is_dir():
+                continue
+            cli_path = commit_dir / "bin" / "remote-cli" / cli_name
+            if cli_path.is_file() and os.access(cli_path, os.X_OK):
+                try:
+                    mtime = cli_path.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                candidates.append((mtime, cli_path))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return str(candidates[0][1])
+
+
+def _is_windows_mount_path(bin_path: str | None) -> bool:
+    if not bin_path:
+        return False
+    norm = bin_path.replace("\\", "/")
+    return norm.startswith("/mnt/") and len(norm) >= 7 and norm[6] == "/"
+
+
 def setup_vscode_extension(*, dry_run: bool = False, dev: bool = False) -> dict[str, Any]:
     """Package and install the bundled `vscode-ligong` status bar extension into VS Code / Cursor."""
     repo_root = Path(__file__).resolve().parent.parent.parent
@@ -912,22 +949,34 @@ def setup_vscode_extension(*, dry_run: bool = False, dev: bool = False) -> dict[
         raise ValueError(f"Bundled VS Code extension not found at {ext_dir}")
 
     pkg = json.loads((ext_dir / "package.json").read_text(encoding="utf-8"))
+    home = Path.home()
 
     if dev:
-        ext_root = Path.home() / ".vscode" / "extensions"
-        target = ext_root / f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
-        if not dry_run:
-            ext_root.mkdir(parents=True, exist_ok=True)
-            for old in ext_root.glob(f"{pkg['publisher']}.{pkg['name']}-*"):
-                if old.is_symlink() or old.is_file():
-                    old.unlink()
-                elif old.is_dir():
-                    shutil.rmtree(old, ignore_errors=True)
-            target.symlink_to(ext_dir, target_is_directory=True)
+        ext_roots = [home / ".vscode" / "extensions"]
+        for remote_root in (
+            home / ".vscode-server" / "extensions",
+            home / ".cursor-server" / "extensions",
+            home / ".windsurf-server" / "extensions",
+        ):
+            if remote_root.is_dir():
+                ext_roots.append(remote_root)
+        targets: list[str] = []
+        for ext_root in ext_roots:
+            target = ext_root / f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
+            targets.append(str(target))
+            if not dry_run:
+                ext_root.mkdir(parents=True, exist_ok=True)
+                for old in ext_root.glob(f"{pkg['publisher']}.{pkg['name']}-*"):
+                    if old.is_symlink() or old.is_file():
+                        old.unlink()
+                    elif old.is_dir():
+                        shutil.rmtree(old, ignore_errors=True)
+                target.symlink_to(ext_dir, target_is_directory=True)
         return {
             "ok": True,
             "mode": "dev-symlink",
-            "target": str(target),
+            "target": targets[0],
+            "targets": targets,
             "source": str(ext_dir),
             "dry_run": dry_run,
         }
@@ -940,6 +989,11 @@ def setup_vscode_extension(*, dry_run: bool = False, dev: bool = False) -> dict[
     editors: list[dict[str, Any]] = []
     for cli_name in ("code", "cursor", "windsurf", "codium"):
         cli_bin = shutil.which(cli_name)
+        remote_bin = _find_remote_editor_cli(home, cli_name)
+        # Inside WSL2, prefer the Linux remote-cli over a `/mnt/c/...` Windows shim so the VSIX
+        # installs into the WSL extension host where `ligong` lives.
+        if remote_bin and (cli_bin is None or _is_windows_mount_path(cli_bin)):
+            cli_bin = remote_bin
         if cli_bin:
             editors.append({"editor": cli_name, "bin": cli_bin, "installed": False})
 
@@ -968,9 +1022,15 @@ def setup_vscode_extension(*, dry_run: bool = False, dev: bool = False) -> dict[
         if proc.returncode != 0:
             item["error"] = (proc.stderr or proc.stdout).strip()
 
-    # Remove superseded older versions so VS Code / Cursor loads the latest UI cleanly on reload
+    # Remove superseded older versions across local and Remote-WSL/SSH extension hosts
     keep_dirname = f"{pkg['publisher']}.{pkg['name']}-{pkg['version']}"
-    for ext_root in (Path.home() / ".vscode" / "extensions", Path.home() / ".cursor" / "extensions"):
+    for ext_root in (
+        home / ".vscode" / "extensions",
+        home / ".vscode-server" / "extensions",
+        home / ".cursor" / "extensions",
+        home / ".cursor-server" / "extensions",
+        home / ".windsurf-server" / "extensions",
+    ):
         if not ext_root.is_dir():
             continue
         for old_dir in ext_root.glob(f"{pkg['publisher']}.{pkg['name']}-*"):

@@ -642,6 +642,10 @@ test("mtime caches avoid redundant stats parsing and console stays minimalist", 
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.doesNotMatch(extSrc, /createTerminal/);
+  assert.match(extSrc, /function buildCliEnv\(\)/);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf8"));
+  assert.deepEqual(pkg.extensionKind, ["workspace"]);
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });

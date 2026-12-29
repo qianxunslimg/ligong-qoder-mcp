@@ -304,6 +304,30 @@ class TestSetupBrain(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertFalse(stale.is_symlink())
 
+    def test_vscode_wsl_prefers_remote_cli_over_mnt_shim(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            remote_cli = home / ".vscode-server" / "bin" / "abc123" / "bin" / "remote-cli" / "code"
+            remote_cli.parent.mkdir(parents=True)
+            remote_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            remote_cli.chmod(0o755)
+
+            with (
+                mock.patch("pathlib.Path.home", return_value=home),
+                mock.patch(
+                    "shutil.which",
+                    side_effect=lambda name: "/mnt/c/Users/dev/AppData/Local/Programs/Microsoft VS Code/bin/code"
+                    if name == "code"
+                    else None,
+                ),
+            ):
+                res = setup_vscode_extension(dry_run=True)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["editors"]), 1)
+            self.assertEqual(res["editors"][0]["editor"], "code")
+            self.assertEqual(res["editors"][0]["bin"], str(remote_cli))
+
     def test_worker_preferences_persist_across_mode_toggle_and_cli(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
