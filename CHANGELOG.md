@@ -16,9 +16,8 @@ All notable changes to `ligong-qoder-mcp` are documented in this file.
   - Added `ligong gc [--days 14] [--apply]` to reconcile zombie `running` jobs whose PIDs died and prune expired run logs while preserving `stats.jsonl` and live worktrees.
 - **Directory-level routing (`ligong rules`)**:
   - Added `ligong rules add/list/remove` (`disable` / `codex` / `qoder`) unified across CLI, MCP, and Antigravity hooks.
-- **VS Code Console UX & Marketplace readiness**:
-  - Inline event stream accordion directly beneath clicked active/recent cards, English slug titles with Chinese hover summaries (`--name` / `--summary`), zero-terminal Diff preview (`ligong.openDiff`), modal-guarded 「全部清理」 action, mtime-cached directory & stats reads, first-run AI one-prompt installer banner, and one-click 「一键配置」 / 「环境自检」 buttons.
-  - Added Marketplace metadata (`homepage`, `bugs`, `galleryBanner`, `qna`) and optional VS Code Marketplace / Open VSX publish steps in `.github/workflows/release.yml`.
+- **VS Code Console UX**:
+  - Inline event stream accordion directly beneath clicked active/recent cards, English slug titles with Chinese hover summaries (`--name` / `--summary`), zero-terminal Diff preview (`ligong.openDiff`), modal-guarded 「全部清理」 action, mtime-cached directory & stats reads, and a collapsible header settings/help drawer (「一键配置主脑」/「环境自检」/「切换默认模型」).
 
 ### Fixed
 - Hardened `git diff` / `git apply` against `diff.noprefix=true`, external diff tools, `user.useConfigOnly=true`, dirty submodules / gitlinks, hidden index flags (`assume-unchanged` / `skip-worktree`), and cross-process concurrent landing via nonblocking `_repo_lock`.

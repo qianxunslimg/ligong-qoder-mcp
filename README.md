@@ -81,23 +81,25 @@ flowchart LR
 
 ```text
 请参考 https://github.com/qianxunslimg/ligong-qoder-mcp 为我安装并配置 Ligong：
-1. 用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` 安装 `ligong` CLI（若无 uv 可用 pipx 或 git clone + venv）。
-2. 按我当前使用的主脑执行对应的 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`，并顺手安装 VS Code 控制台插件。
+1. 克隆仓库（如 `~/ligong-qoder-mcp`），执行 `uv sync` 并将 `.venv/bin/ligong` 软链到 `~/.local/bin/ligong`（若无需 VS Code 控制台，也可用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git`）。
+2. 按我当前使用的主脑执行 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`，并执行 `ligong setup vscode` 安装侧边栏控制台。
 3. 运行 `ligong doctor` 验收并向我汇报结果。
 ```
 
 ### 方式二：手动 3 步安装
 
 ```bash
-# 1. 安装 CLI 并自检（或 git clone 后 uv sync && ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong）
-uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git
+# 1. 克隆仓库并安装 CLI（如不需要 VS Code 控制台，可直接 uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git）
+git clone https://github.com/qianxunslimg/ligong-qoder-mcp.git
+cd ligong-qoder-mcp && uv sync
+ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong
 ligong doctor
 
 # 2. 接入你的主脑与编辑器（任选，仅更新标记块，不碰原有配置）
 ligong setup antigravity      # Gemini / Antigravity（规则 + Skill + Hook）
 ligong setup codex            # Codex（加 --with-mcp 可同步配 MCP）
 ligong setup claude           # Claude Code
-ligong setup vscode           # 克隆源码时可直接安装 VS Code / Cursor 控制台（开发用 --dev）
+ligong setup vscode           # 打包并安装 VS Code / Cursor 侧边栏控制台（开发用 --dev 软链）
 
 # 3. 派第一单并验收落地
 ligong run --cwd /path/to/repo --worktree-name feat-auth --summary "实现 JWT 校验并补单测" \

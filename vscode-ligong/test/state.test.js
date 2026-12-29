@@ -633,10 +633,10 @@ test("mtime caches avoid redundant stats parsing and console includes setup/doct
   assert.equal(third.today.tasks, 2);
 
   const html = buildStudioHtml("setup-nonce");
-  assert.match(html, /id="setupBanner"/);
+  assert.doesNotMatch(html, /id="setupBanner"/);
   assert.match(html, /id="helpToggleBtn"/);
   assert.match(html, /class="drawer hidden" id="helpDrawer"/);
-  assert.match(html, /id="copyAiInstallBtn"/);
+  assert.match(html, /id="helpCopyAiBtn"/);
   assert.match(html, /id="setupWizardBtn"/);
   assert.match(html, /id="runDoctorBtn"/);
   assert.match(html, /id="openDocsBtn"/);

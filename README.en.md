@@ -81,23 +81,25 @@ Paste this prompt into **Antigravity / Codex / Claude Code / Cursor** and let yo
 
 ```text
 Please install and configure Ligong based on https://github.com/qianxunslimg/ligong-qoder-mcp:
-1. Install the `ligong` CLI via `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` (or pipx / git clone + venv if uv is unavailable).
-2. Run the matching `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude` for my primary agent, and install the VS Code console extension if applicable.
+1. Clone the repo (e.g. to `~/ligong-qoder-mcp`), run `uv sync`, and symlink `.venv/bin/ligong` to `~/.local/bin/ligong` (or `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` if I don't need the VS Code sidebar).
+2. Run the matching `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude` for my primary agent, and run `ligong setup vscode` to install the sidebar console.
 3. Run `ligong doctor` to verify the environment and report back.
 ```
 
 ### Option 2: Manual 3-Step Setup
 
 ```bash
-# 1. Install CLI & verify setup (or git clone && uv sync && ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong)
-uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git
+# 1. Clone repo & install CLI (or `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` for CLI-only)
+git clone https://github.com/qianxunslimg/ligong-qoder-mcp.git
+cd ligong-qoder-mcp && uv sync
+ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong
 ligong doctor
 
 # 2. Wire up your Brain & editor (pick any; updates only marked blocks)
 ligong setup antigravity      # Gemini / Antigravity (rules + skill + hooks)
 ligong setup codex            # Codex (add --with-mcp to also configure MCP)
 ligong setup claude           # Claude Code
-ligong setup vscode           # From a source checkout: install VS Code / Cursor console (--dev for symlink)
+ligong setup vscode           # Package & install VS Code / Cursor sidebar console (--dev for symlink)
 
 # 3. Run & land your first task
 ligong run --cwd /path/to/repo --worktree-name feat-auth --summary "Implement JWT auth & tests" \

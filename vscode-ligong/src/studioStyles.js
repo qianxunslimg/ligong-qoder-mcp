@@ -53,16 +53,6 @@ const STUDIO_CSS = `
 
   .svg-ic { width: 13px; height: 13px; flex-shrink: 0; display: inline-block; vertical-align: -2px; }
 
-  /* 0. First-Run Onboarding Banner (hidden once ligong CLI is detected) */
-  .setup-banner {
-    border-color: rgba(56, 189, 248, 0.42);
-    background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(16, 185, 129, 0.05));
-    display: flex; flex-direction: column; gap: 7px;
-  }
-  .setup-banner-title { font-size: 12px; font-weight: 600; color: var(--fg); }
-  .setup-banner-desc { font-size: 11px; color: var(--muted); line-height: 1.45; }
-  .setup-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-
   /* 1. Top Header & Engine Deck */
   .header-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;

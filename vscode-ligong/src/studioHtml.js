@@ -16,16 +16,6 @@ function buildStudioHtml(nonce) {
   <div class="toast" id="toastBar"></div>
 
   <div class="stack">
-    <!-- 0. First-run CLI Onboarding Banner (shown only when ligong CLI is not detected) -->
-    <div class="panel setup-banner hidden" id="setupBanner">
-      <div class="setup-banner-title">尚未检测到 ligong CLI</div>
-      <div class="setup-banner-desc">把下面指令发给 Antigravity / Codex / Claude Code，让 AI 自动完成安装与规则配置，或复制终端命令手动安装。</div>
-      <div class="setup-actions">
-        <button class="ghost-btn primary" id="copyAiInstallBtn">复制 AI 一键安装指令</button>
-        <button class="ghost-btn" id="copyCliInstallBtn">复制终端安装命令</button>
-      </div>
-    </div>
-
     <!-- 1. Header + Auto-Delegation Switch + Engine Controls -->
     <div class="panel">
       <div class="header-row">
@@ -276,14 +266,6 @@ function buildStudioHtml(nonce) {
     btn.classList.toggle('active', helpExpanded);
     btn.setAttribute('aria-expanded', String(helpExpanded));
     document.getElementById('helpDrawer').classList.toggle('hidden', !helpExpanded);
-  });
-
-  document.getElementById('copyAiInstallBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'copyAiInstallPrompt' });
-  });
-
-  document.getElementById('copyCliInstallBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'copyCliInstallCmd' });
   });
 
   document.getElementById('helpCopyAiBtn').addEventListener('click', () => {
@@ -894,10 +876,6 @@ function buildStudioHtml(nonce) {
     renderRecentJobs(snap);
     renderLiveStream(snap);
 
-    const setupBanner = document.getElementById('setupBanner');
-    if (setupBanner) {
-      setupBanner.classList.toggle('hidden', snap.cliInstalled !== false);
-    }
     const cliStatusEl = document.getElementById('helpCliStatus');
     if (cliStatusEl) {
       cliStatusEl.textContent = snap.cliInstalled === false

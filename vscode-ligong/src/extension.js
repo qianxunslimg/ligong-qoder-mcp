@@ -27,9 +27,9 @@ const POLL_ACTIVE_MS = 1200;
 const WATCH_DEBOUNCE_MS = 300;
 const AI_INSTALL_PROMPT = [
   "请参考 GitHub 仓库 https://github.com/qianxunslimg/ligong-qoder-mcp 为我安装并配置 Ligong：",
-  "1. 使用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` 安装 `ligong` CLI（若无 uv 可用 pipx / pip）。",
-  "2. 按我当前使用的主脑自动执行对应的 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`。",
-  "3. 执行 `ligong doctor` 验收并向我汇报安装与检测结果。",
+  "1. 克隆仓库（如 `~/ligong-qoder-mcp`），执行 `uv sync` 并软链 `.venv/bin/ligong` 到 `~/.local/bin/ligong`（若仅需 CLI 也可用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git`）。",
+  "2. 按我当前使用的主脑执行对应的 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`，并执行 `ligong setup vscode` 安装控制台插件。",
+  "3. 执行 `ligong doctor` 验收并向我汇报结果。",
 ].join("\n");
 const CLI_INSTALL_CMD = "uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git && ligong doctor";
 
