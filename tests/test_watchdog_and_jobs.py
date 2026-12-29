@@ -185,7 +185,7 @@ print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-spin"
 for i in range(1, 30):
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"git log -{i}"}}]}}), flush=True)
     print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
-    time.sleep(0.03)
+    time.sleep(0.1)
 time.sleep(10)
 """,
             )
@@ -265,7 +265,7 @@ print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result"
 for i in range(2, 30):
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"echo {i}"}}]}}), flush=True)
     print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}), flush=True)
-    time.sleep(0.03)
+    time.sleep(0.08)
 time.sleep(10)
 """,
             )
