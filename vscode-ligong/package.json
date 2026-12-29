@@ -131,16 +131,6 @@
         "command": "ligong.showStats",
         "title": "Ligong: Show Per-Model Telemetry",
         "category": "Ligong"
-      },
-      {
-        "command": "ligong.setupWizard",
-        "title": "Ligong: One-Click Setup Wizard",
-        "category": "Ligong"
-      },
-      {
-        "command": "ligong.runDoctor",
-        "title": "Ligong: Run Environment Diagnostics (ligong doctor)",
-        "category": "Ligong"
       }
     ],
     "configuration": {

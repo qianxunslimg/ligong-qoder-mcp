@@ -17,7 +17,6 @@ Zero-dependency status bar item and sidebar console for [`ligong-qoder-mcp`](htt
   - **Inline live event stream**: clicking any active card or recent run expands its `events.jsonl` stream inline right beneath that row — per-turn thinking, tool chips (`Read(...)`, `Edit(...)`, `Bash(...)`), failure details, and graceful stop.
   - **Clean slug titles & hover summary**: tasks display concise English slug labels with full Chinese/English summary details on hover.
   - **Deduplicated pending worktrees**: jobs sharing one worktree collapse into a single card labeled `· N 单共用`; cards auto-hide while active. Each card offers one-click **Diff / 合并 / 清理**, plus a guarded **全部清理** action when 2+ pending branches are visible.
-  - **Settings & diagnostics drawer**: quiet gear button in the header opens CLI/brain status, **一键配置主脑**, **环境自检** (`ligong doctor`), default model switcher, and repo docs—collapsed by default so the main console stays uncluttered.
   - **Per-model telemetry & fast incremental reads**: today / 7-day / 30-day / all-time KPIs, 7-day bar chart, per-model breakdown, and mtime-cached directory/ledger reads.
 
 ## Install

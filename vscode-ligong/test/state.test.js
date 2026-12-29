@@ -605,7 +605,7 @@ test("cleanAll worktree op always posts opDone and rejects empty task ids", asyn
   assert.match(success.posted[0].message, /已清理全部 1 个/);
 });
 
-test("mtime caches avoid redundant stats parsing and console includes setup/doctor controls", () => {
+test("mtime caches avoid redundant stats parsing and console stays minimalist", () => {
   const { clearReadCaches, readStatsLedger } = require("../src/state");
   clearReadCaches();
 
@@ -632,20 +632,12 @@ test("mtime caches avoid redundant stats parsing and console includes setup/doct
   assert.notStrictEqual(first, third, "appending to statsFile must invalidate cache");
   assert.equal(third.today.tasks, 2);
 
-  const html = buildStudioHtml("setup-nonce");
+  const html = buildStudioHtml("clean-nonce");
   assert.doesNotMatch(html, /id="setupBanner"/);
-  assert.match(html, /id="helpToggleBtn"/);
-  assert.match(html, /class="drawer hidden" id="helpDrawer"/);
-  assert.match(html, /id="helpCopyAiBtn"/);
-  assert.match(html, /id="setupWizardBtn"/);
-  assert.match(html, /id="runDoctorBtn"/);
-  assert.match(html, /id="openDocsBtn"/);
+  assert.doesNotMatch(html, /id="helpToggleBtn"/);
+  assert.doesNotMatch(html, /id="helpDrawer"/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
-  assert.match(extSrc, /ligong\.setupWizard/);
-  assert.match(extSrc, /ligong\.runDoctor/);
-  assert.match(extSrc, /copyAiInstallPrompt/);
-  assert.match(extSrc, /detectConfiguredBrains/);
   assert.doesNotMatch(extSrc, /createTerminal/);
 
   fs.rmSync(tmp, { recursive: true, force: true });

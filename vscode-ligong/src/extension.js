@@ -10,7 +10,6 @@ const {
   DELEGATION_PROFILES,
   EFFORT_OPTIONS,
   computeTooltipSignature,
-  detectConfiguredBrains,
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
@@ -25,13 +24,6 @@ const { buildStudioHtml } = require("./studioHtml");
 const POLL_IDLE_MS = 2800;
 const POLL_ACTIVE_MS = 1200;
 const WATCH_DEBOUNCE_MS = 300;
-const AI_INSTALL_PROMPT = [
-  "请参考 GitHub 仓库 https://github.com/qianxunslimg/ligong-qoder-mcp 为我安装并配置 Ligong：",
-  "1. 克隆仓库（如 `~/ligong-qoder-mcp`），执行 `uv sync` 并软链 `.venv/bin/ligong` 到 `~/.local/bin/ligong`（若仅需 CLI 也可用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git`）。",
-  "2. 按我当前使用的主脑执行对应的 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`，并执行 `ligong setup vscode` 安装控制台插件。",
-  "3. 执行 `ligong doctor` 验收并向我汇报结果。",
-].join("\n");
-const CLI_INSTALL_CMD = "uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git && ligong doctor";
 
 function resolveLigongBin() {
   const configured = vscode.workspace
@@ -176,159 +168,6 @@ function activate(context) {
   const { stateFile, runsDir, modelsCacheFile } = resolvePaths();
   let focusedStreamTaskId = null;
   let lastSnapshot = readSnapshot();
-  let cliInstalled = null;
-  let cliVersion = "";
-  let cliProbeInFlight = false;
-
-  function enrichSnapshot(snap) {
-    return {
-      ...snap,
-      cliInstalled,
-      cliVersion,
-      configuredBrains: detectConfiguredBrains(),
-    };
-  }
-
-  function probeCliOnce(force = false) {
-    if (cliProbeInFlight) return;
-    if (!force && cliInstalled !== null) return;
-    cliProbeInFlight = true;
-    runLigongCli(["--version"])
-      .then(({ stdout }) => {
-        cliInstalled = true;
-        cliVersion = String(stdout || "").trim().replace(/^ligong\s+/i, "v");
-        postToWebviews({ type: "snapshot", snapshot: enrichSnapshot(lastSnapshot) });
-      })
-      .catch(() => {
-        cliInstalled = false;
-        cliVersion = "";
-        postToWebviews({ type: "snapshot", snapshot: enrichSnapshot(lastSnapshot) });
-      })
-      .finally(() => {
-        cliProbeInFlight = false;
-      });
-  }
-
-  async function runSetupWizard() {
-    probeCliOnce(true);
-    const items = [
-      {
-        label: "$(sparkle) 配置 Antigravity 规则、Skill 与 Hook",
-        description: "ligong setup antigravity",
-        action: "setup:antigravity",
-      },
-      {
-        label: "$(terminal) 配置 Codex CLI 规则与 Skill",
-        description: "ligong setup codex",
-        action: "setup:codex",
-      },
-      {
-        label: "$(comment-discussion) 配置 Claude Code 全局规则",
-        description: "ligong setup claude",
-        action: "setup:claude",
-      },
-      {
-        label: "$(layers) 一键配置全部主脑 (Antigravity + Codex + Claude)",
-        description: "同步全部本机规则",
-        action: "setup:all",
-      },
-      {
-        label: "$(copy) 复制「发给 AI 一键安装」指令",
-        description: "发给任意 AI 编程助手自动完成安装与验收",
-        action: "copy:ai",
-      },
-      {
-        label: "$(clippy) 复制终端安装命令",
-        description: "uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git",
-        action: "copy:cli",
-      },
-    ];
-    const picked = await vscode.window.showQuickPick(items, {
-      title: "Ligong 一键配置向导",
-      placeHolder: cliInstalled === false
-        ? "尚未检测到 ligong CLI，推荐先复制 AI 一键安装指令"
-        : "选择要配置的 AI 主脑或复制安装指令",
-    });
-    if (!picked) return;
-    if (picked.action === "copy:ai") {
-      await vscode.env.clipboard.writeText(AI_INSTALL_PROMPT);
-      postToWebviews({ type: "opDone", ok: true, opKey: "setup", message: "已复制 AI 一键安装指令，直接粘贴发给主脑即可" });
-      vscode.window.showInformationMessage("已复制 AI 一键安装指令到剪贴板，粘贴发送给你的 AI 助手即可自动安装。");
-      return;
-    }
-    if (picked.action === "copy:cli") {
-      await vscode.env.clipboard.writeText(CLI_INSTALL_CMD);
-      postToWebviews({ type: "opDone", ok: true, opKey: "setup", message: "已复制终端安装命令" });
-      vscode.window.showInformationMessage("已复制 Ligong 终端安装命令到剪贴板。");
-      return;
-    }
-    const brains = picked.action === "setup:all"
-      ? ["antigravity", "codex", "claude"]
-      : [picked.action.replace("setup:", "")];
-    const okList = [];
-    const failed = [];
-    for (const brain of brains) {
-      try {
-        await runLigongCli(["setup", brain]);
-        okList.push(brain);
-      } catch (err) {
-        failed.push(`${brain}: ${err && err.message ? err.message : String(err)}`);
-      }
-    }
-    if (okList.length > 0) cliInstalled = true;
-    render();
-    const message = failed.length === 0
-      ? `已完成配置: ${okList.join(" / ")}`
-      : `成功 ${okList.length} 项，失败: ${failed.join("; ")}`;
-    postToWebviews({ type: "opDone", ok: failed.length === 0, opKey: "setup", message });
-    if (failed.length === 0) {
-      vscode.window.showInformationMessage(`Ligong ${message}`);
-    } else {
-      vscode.window.showWarningMessage(`Ligong ${message}`);
-    }
-  }
-
-  async function executeDoctorCheck() {
-    try {
-      const { parsed, stdout } = await runLigongCli(["doctor"]);
-      cliInstalled = true;
-      probeCliOnce(true);
-      const data = parsed || {};
-      const qOk = data.backends && data.backends.qoder && data.backends.qoder.ok;
-      const cOk = data.backends && data.backends.codex && data.backends.codex.ok;
-      const roOk = Boolean(data.read_only_ready);
-      const summary = [
-        `qoder=${qOk ? "OK" : "缺失"}`,
-        `codex=${cOk ? "OK" : "未装"}`,
-        `只读沙箱=${roOk ? "OK" : "未就绪"}`,
-      ].join(" · ");
-      postToWebviews({ type: "opDone", ok: Boolean(data.ok), opKey: "doctor", message: `自检完成: ${summary}` });
-      const action = await vscode.window.showInformationMessage(
-        `Ligong 环境自检 (${data.ok ? "通过" : "存在告警"}): ${summary}`,
-        "查看详情"
-      );
-      if (action === "查看详情") {
-        const doc = await vscode.workspace.openTextDocument({
-          content: parsed ? JSON.stringify(parsed, null, 2) : String(stdout || ""),
-          language: "json",
-        });
-        await vscode.window.showTextDocument(doc, { preview: true });
-      }
-    } catch (err) {
-      cliInstalled = false;
-      render();
-      const msg = err && err.message ? err.message : String(err);
-      postToWebviews({ type: "opDone", ok: false, opKey: "doctor", message: `自检失败: ${msg}` });
-      const choice = await vscode.window.showWarningMessage(
-        `未检测到 ligong CLI 或自检失败: ${msg}`,
-        "复制 AI 一键安装指令"
-      );
-      if (choice === "复制 AI 一键安装指令") {
-        await vscode.env.clipboard.writeText(AI_INSTALL_PROMPT);
-        vscode.window.showInformationMessage("已复制 AI 一键安装指令到剪贴板。");
-      }
-    }
-  }
   let lastBarText = "";
   let lastBarTone = "";
   let lastTooltipSig = "";
@@ -495,44 +334,8 @@ function activate(context) {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
       case "ready":
-        probeCliOnce(false);
         maybeAutoRefreshModelsOnce();
-        postToWebviews({
-          type: "snapshot",
-          snapshot: enrichSnapshot(readSnapshot({ streamTaskId: focusedStreamTaskId })),
-        });
-        break;
-      case "copyAiInstallPrompt":
-        vscode.env.clipboard.writeText(AI_INSTALL_PROMPT).then(() => {
-          postToWebviews({
-            type: "opDone",
-            ok: true,
-            opKey: "copyAi",
-            message: "已复制 AI 一键安装指令，发给你的 AI 助手即可",
-          });
-        });
-        break;
-      case "copyCliInstallCmd":
-        vscode.env.clipboard.writeText(CLI_INSTALL_CMD).then(() => {
-          postToWebviews({
-            type: "opDone",
-            ok: true,
-            opKey: "copyCli",
-            message: "已复制终端安装命令",
-          });
-        });
-        break;
-      case "openSetupWizard":
-        runSetupWizard();
-        break;
-      case "runDoctor":
-        executeDoctorCheck();
-        break;
-      case "switchModel":
-        vscode.commands.executeCommand("ligong.switchModel");
-        break;
-      case "openDocs":
-        vscode.env.openExternal(vscode.Uri.parse("https://github.com/qianxunslimg/ligong-qoder-mcp"));
+        postToWebviews({ type: "snapshot", snapshot: readSnapshot({ streamTaskId: focusedStreamTaskId }) });
         break;
       case "toggleMode":
         vscode.commands.executeCommand("ligong.toggleMode");
@@ -604,8 +407,7 @@ function activate(context) {
       wv.onDidReceiveMessage(handleWebviewMessage);
       webviewView.onDidDispose(() => webviews.delete(wv));
       maybeAutoRefreshModelsOnce();
-      probeCliOnce(false);
-      wv.postMessage({ type: "snapshot", snapshot: enrichSnapshot(lastSnapshot) });
+      wv.postMessage({ type: "snapshot", snapshot: lastSnapshot });
     },
   };
   context.subscriptions.push(
@@ -648,7 +450,7 @@ function activate(context) {
     }
 
     statusBar.show();
-    postToWebviews({ type: "snapshot", snapshot: enrichSnapshot(lastSnapshot) });
+    postToWebviews({ type: "snapshot", snapshot: lastSnapshot });
     scheduleAdaptivePoll(lastSnapshot.activeJobs.length > 0);
   }
 
@@ -855,12 +657,6 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("ligong.showStats", async () => {
       await revealStudio({ expandStats: true });
-    }),
-    vscode.commands.registerCommand("ligong.setupWizard", async () => {
-      await runSetupWizard();
-    }),
-    vscode.commands.registerCommand("ligong.runDoctor", async () => {
-      await executeDoctorCheck();
     }),
     vscode.commands.registerCommand("ligong.openDiff", async (taskId) => {
       if (!taskId) return;

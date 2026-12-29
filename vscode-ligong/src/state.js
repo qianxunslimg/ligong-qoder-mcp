@@ -581,29 +581,6 @@ function readJobLiveEvents(runsDir, taskId, maxEvents = 80) {
   };
 }
 
-function detectConfiguredBrains(homeDir) {
-  const home = homeDir || os.homedir();
-  const checks = [
-    ["Antigravity", path.join(home, ".gemini", "GEMINI.md")],
-    ["Codex", path.join(home, ".codex", "AGENTS.md")],
-    ["Claude", path.join(home, ".claude", "CLAUDE.md")],
-  ];
-  const configured = [];
-  for (const [label, filePath] of checks) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const text = fs.readFileSync(filePath, "utf8");
-        if (text.includes("QODER_WORKER_START")) {
-          configured.push(label);
-        }
-      }
-    } catch {
-      // ignore unreadable user files
-    }
-  }
-  return configured;
-}
-
 function readSnapshot(opts = {}) {
   const nowSec = opts.nowSec || Date.now() / 1000;
   const { stateFile, runsDir, statsFile, modelsCacheFile, codexHome } = resolvePaths(
@@ -937,7 +914,6 @@ module.exports = {
   clearReadCaches,
   computeTooltipSignature,
   deriveTaskSummary,
-  detectConfiguredBrains,
   readPromptFallback,
   formatDurationCoarse,
   formatDurationShort,

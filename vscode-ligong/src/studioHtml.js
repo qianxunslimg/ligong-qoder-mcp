@@ -31,33 +31,10 @@ function buildStudioHtml(nonce) {
             <div class="brand-sub mono" id="modeSubtitle">Auto · auto</div>
           </div>
         </div>
-        <div class="header-actions">
-          <button class="icon-btn" id="helpToggleBtn" title="设置与帮助" aria-expanded="false">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"/>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-            </svg>
-          </button>
-          <button class="mode-toggle" id="toggleBtn" title="暂停或恢复自动委派">
-            <span class="status-dot" id="toggleDot"></span>
-            <span id="toggleText">已开启</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="drawer hidden" id="helpDrawer">
-        <div class="help-meta">
-          <div class="help-meta-row"><span>CLI 状态</span><span class="help-meta-val" id="helpCliStatus">检测中…</span></div>
-          <div class="help-meta-row"><span>已接入主脑</span><span class="help-meta-val" id="helpBrainsStatus">—</span></div>
-        </div>
-        <div class="help-actions">
-          <button class="ghost-btn primary" id="setupWizardBtn">一键配置主脑</button>
-          <button class="ghost-btn" id="runDoctorBtn">环境自检</button>
-          <button class="ghost-btn" id="switchModelBtn">切换默认模型</button>
-          <button class="ghost-btn" id="helpCopyAiBtn">复制 AI 安装指令</button>
-          <button class="ghost-btn" id="helpCopyCliBtn">复制终端命令</button>
-          <button class="ghost-btn" id="openDocsBtn">项目文档</button>
-        </div>
+        <button class="mode-toggle" id="toggleBtn" title="暂停或恢复自动委派">
+          <span class="status-dot" id="toggleDot"></span>
+          <span id="toggleText">已开启</span>
+        </button>
       </div>
 
       <div class="divider"></div>
@@ -156,7 +133,6 @@ function buildStudioHtml(nonce) {
   let selectedStreamTaskId = '';
   let streamFilter = 'all';
   let statsExpanded = false;
-  let helpExpanded = false;
   let statsRange = 'days7';
   let savedFlashTimer = null;
   let toastTimer = null;
@@ -258,38 +234,6 @@ function buildStudioHtml(nonce) {
     cleanAllPending = true;
     btn.disabled = true;
     vscode.postMessage({ type: 'cleanAllWorktrees', taskIds });
-  });
-
-  document.getElementById('helpToggleBtn').addEventListener('click', () => {
-    helpExpanded = !helpExpanded;
-    const btn = document.getElementById('helpToggleBtn');
-    btn.classList.toggle('active', helpExpanded);
-    btn.setAttribute('aria-expanded', String(helpExpanded));
-    document.getElementById('helpDrawer').classList.toggle('hidden', !helpExpanded);
-  });
-
-  document.getElementById('helpCopyAiBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'copyAiInstallPrompt' });
-  });
-
-  document.getElementById('helpCopyCliBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'copyCliInstallCmd' });
-  });
-
-  document.getElementById('setupWizardBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'openSetupWizard' });
-  });
-
-  document.getElementById('runDoctorBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'runDoctor' });
-  });
-
-  document.getElementById('switchModelBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'switchModel' });
-  });
-
-  document.getElementById('openDocsBtn').addEventListener('click', () => {
-    vscode.postMessage({ type: 'openDocs' });
   });
 
   document.getElementById('toggleStatsBtn').addEventListener('click', () => {
@@ -875,18 +819,6 @@ function buildStudioHtml(nonce) {
 
     renderRecentJobs(snap);
     renderLiveStream(snap);
-
-    const cliStatusEl = document.getElementById('helpCliStatus');
-    if (cliStatusEl) {
-      cliStatusEl.textContent = snap.cliInstalled === false
-        ? '未检测到 ligong CLI'
-        : (snap.cliVersion ? '已安装 ' + snap.cliVersion : '已安装');
-    }
-    const brainsEl = document.getElementById('helpBrainsStatus');
-    if (brainsEl) {
-      const brains = Array.isArray(snap.configuredBrains) ? snap.configuredBrains : [];
-      brainsEl.textContent = brains.length > 0 ? brains.join(' · ') : '未接入';
-    }
   }
 
   window.addEventListener('message', (event) => {
