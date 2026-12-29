@@ -1089,3 +1089,22 @@ test("hover markdown escapes tilde characters so GFM never renders strikethrough
   assert.match(md.value, /\\~18\.1M/);
   assert.match(md.value, /本轮省 \\~28\.2k tok \(\\~60%\)/);
 });
+
+test("studio job popover replaces native title tooltips on active cards and recent rows", () => {
+  const html = buildStudioHtml("nonce-tip");
+  assert.match(html, /id="jobTip"/);
+  assert.match(html, /data-tip-id=/);
+  assert.match(html, /\.job-tip\s*\{/);
+  assert.match(html, /\.job-tip\.show\s*\{/);
+
+  const watchCardLine = html.match(/data-watch-card=[^\n]*/);
+  assert.ok(watchCardLine);
+  assert.doesNotMatch(watchCardLine[0], /\btitle=/);
+  const streamRowLine = html.match(/data-stream-row=[^\n]*/);
+  assert.ok(streamRowLine);
+  assert.doesNotMatch(streamRowLine[0], /\btitle=/);
+
+  const scriptMatch = html.match(/<script nonce="nonce-tip">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1].length > 0);
+  assert.doesNotThrow(() => new Function(scriptMatch[1]));
+});

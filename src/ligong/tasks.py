@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shlex
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +27,276 @@ from .stats import (
     read_antigravity_turn_tokens,
 )
 from .stats import read_antigravity_turn_tokens as _default_read_antigravity_turn_tokens
+
+_LOCKFILE_BASENAMES = frozenset(
+    {
+        "uv.lock",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "cargo.lock",
+        "poetry.lock",
+        "go.sum",
+        "composer.lock",
+    }
+)
+_DOC_OR_LOCK_EXTENSIONS = frozenset(
+    {
+        ".md",
+        ".rst",
+        ".txt",
+        ".png",
+        ".jpg",
+        ".svg",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".lock",
+    }
+)
+_TEST_DIR_NAMES = frozenset({"tests", "test", "__tests__"})
+_SECRET_PATTERNS = (
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+)
+_GENERIC_SECRET_PATTERN = re.compile(
+    r"(?:password|api_key|secret_key|access_token)\s*[:=]\s*['\"][^'\"]{8,}['\"]"
+)
+_GENERIC_SECRET_SKIP_WORDS = ("example", "dummy", "placeholder", "fake", "test")
+_DEBUG_PATTERNS = (
+    re.compile(r"\bbreakpoint\s*\("),
+    re.compile(r"\bpdb\.set_trace\s*\("),
+    re.compile(r"console\.log\s*\("),
+    re.compile(r"\bdebugger\s*;"),
+)
+_TODO_PATTERN = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
+_STAT_INSERTIONS_RE = re.compile(r"(\d+)\s+insertions?\(\+\)")
+_STAT_DELETIONS_RE = re.compile(r"(\d+)\s+deletions?\(-\)")
+_FLAG_KIND_ORDER = {"possible_secret": 0, "debug_print": 1, "todo_added": 2}
+
+
+def _unquote_git_path(path: str) -> str:
+    path = path.strip()
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        inner = path[1:-1]
+        return inner.replace('\\"', '"').replace("\\\\", "\\")
+    return path
+
+
+def _parse_status_paths(git_status: str) -> list[str]:
+    paths: list[str] = []
+    for raw in git_status.splitlines():
+        line = raw.rstrip("\r")
+        if not line.strip():
+            continue
+        tab_parts = line.split("\t")
+        if len(tab_parts) >= 2 and len(tab_parts[0]) <= 4 and " " not in tab_parts[0]:
+            status = tab_parts[0]
+            if status[:1] in ("R", "C") and len(tab_parts) >= 3:
+                candidate = tab_parts[2]
+            else:
+                candidate = tab_parts[1]
+        else:
+            if len(line) < 3:
+                continue
+            rest = line[3:] if line[2] in (" ", "\t") else line[2:]
+            rest = rest.strip()
+            if not rest:
+                continue
+            if " -> " in rest:
+                candidate = rest.split(" -> ")[-1].strip()
+            else:
+                candidate = rest
+        candidate = _unquote_git_path(candidate)
+        if candidate and candidate != "/dev/null":
+            paths.append(candidate)
+    return paths
+
+
+def _parse_diff_header_path(line: str) -> str | None:
+    rest = line[len("diff --git ") :].strip()
+    if not rest:
+        return None
+    if rest.startswith('"'):
+        try:
+            tokens = shlex.split(rest)
+        except ValueError:
+            return None
+        if len(tokens) < 2:
+            return None
+        candidate = tokens[1]
+    else:
+        marker = " b/"
+        idx = rest.find(marker)
+        if idx != -1:
+            candidate = rest[idx + len(marker) :]
+        else:
+            parts = rest.split()
+            if len(parts) < 2:
+                return None
+            candidate = parts[-1]
+    candidate = _unquote_git_path(candidate).removeprefix("b/")
+    if not candidate or candidate in ("/dev/null", "dev/null"):
+        return None
+    return candidate
+
+
+def _is_test_file(path: str) -> bool:
+    normalized = path.replace("\\", "/").strip("/")
+    if not normalized:
+        return False
+    parts = [part for part in normalized.split("/") if part]
+    if any(part in _TEST_DIR_NAMES for part in parts[:-1]):
+        return True
+    lower = parts[-1].lower()
+    if lower.startswith("test_"):
+        return True
+    if re.search(r"_test\.[^./]+$", lower):
+        return True
+    lowered_path = normalized.lower()
+    return ".test." in lowered_path or ".spec." in lowered_path
+
+
+def _is_lockfile(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in _LOCKFILE_BASENAMES or name.endswith((".min.js", ".min.css"))
+
+
+def _is_source_file(path: str) -> bool:
+    if _is_lockfile(path):
+        return False
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    ext = os.path.splitext(name)[1].lower()
+    return ext not in _DOC_OR_LOCK_EXTENSIONS
+
+
+def build_verification_summary(
+    git_status: str,
+    git_diff: str,
+    git_diff_stat: str = "",
+    *,
+    read_only: bool = False,
+) -> dict[str, Any] | None:
+    if read_only:
+        return None
+    git_status = git_status or ""
+    git_diff = git_diff or ""
+    git_diff_stat = git_diff_stat or ""
+    if not git_status.strip() and not git_diff.strip() and not git_diff_stat.strip():
+        return None
+
+    changed: set[str] = set(_parse_status_paths(git_status))
+    insertions = 0
+    deletions = 0
+    insertions_by_file: dict[str, int] = {}
+    flag_counts: dict[tuple[str, str], int] = defaultdict(int)
+    current_file: str | None = None
+
+    for raw_line in git_diff.splitlines():
+        line = raw_line.rstrip("\r")
+        if line.startswith("diff --git "):
+            parsed = _parse_diff_header_path(line)
+            current_file = parsed
+            if parsed:
+                changed.add(parsed)
+            continue
+        if line.startswith(("+++ ", "--- ")):
+            continue
+        if line.startswith("+"):
+            insertions += 1
+            file_key = current_file or "unknown"
+            insertions_by_file[file_key] = insertions_by_file.get(file_key, 0) + 1
+            content = line[1:]
+            is_test = _is_test_file(file_key)
+            if not is_test:
+                secret_hits = sum(
+                    len(pattern.findall(content)) for pattern in _SECRET_PATTERNS
+                )
+                lowered = content.lower()
+                if not any(word in lowered for word in _GENERIC_SECRET_SKIP_WORDS):
+                    secret_hits += len(_GENERIC_SECRET_PATTERN.findall(content))
+                if secret_hits:
+                    flag_counts[("possible_secret", file_key)] += secret_hits
+                debug_hits = sum(
+                    len(pattern.findall(content)) for pattern in _DEBUG_PATTERNS
+                )
+                if debug_hits:
+                    flag_counts[("debug_print", file_key)] += debug_hits
+            todo_hits = len(_TODO_PATTERN.findall(content))
+            if todo_hits:
+                flag_counts[("todo_added", file_key)] += todo_hits
+            continue
+        if line.startswith("-"):
+            deletions += 1
+
+    if not git_diff.strip():
+        insertions_match = _STAT_INSERTIONS_RE.search(git_diff_stat)
+        if insertions_match:
+            insertions = int(insertions_match.group(1))
+        deletions_match = _STAT_DELETIONS_RE.search(git_diff_stat)
+        if deletions_match:
+            deletions = int(deletions_match.group(1))
+
+    if not changed:
+        for raw in git_diff_stat.splitlines():
+            if " | " not in raw:
+                continue
+            candidate = _unquote_git_path(raw.split(" | ", 1)[0].strip())
+            if candidate:
+                changed.add(candidate)
+
+    sorted_files = sorted(changed)
+    file_count = len(sorted_files)
+    tests_touched = any(_is_test_file(path) for path in sorted_files)
+    lockfiles_touched = [path for path in sorted_files if _is_lockfile(path)]
+
+    flags: list[str] = []
+    for (kind, file_path), count in sorted(
+        flag_counts.items(),
+        key=lambda item: (_FLAG_KIND_ORDER.get(item[0][0], 99), item[0][1]),
+    ):
+        if count > 0:
+            flags.append(f"{kind} ({count} in {file_path})")
+
+    total_lines = insertions + deletions
+    if total_lines >= 400 or file_count >= 8:
+        flags.append(f"large_diff ({total_lines}, {file_count} files)")
+
+    if not tests_touched:
+        source_files = [path for path in sorted_files if _is_source_file(path)]
+        if source_files:
+            if insertions_by_file:
+                source_added = sum(
+                    count
+                    for path, count in insertions_by_file.items()
+                    if _is_source_file(path)
+                )
+            else:
+                source_added = insertions
+            if source_added >= 20:
+                flags.append("no_tests_with_code_change")
+
+    result: dict[str, Any] = {
+        "file_count": file_count,
+        "files": sorted_files[:30],
+    }
+    if file_count > 30:
+        result["files_truncated"] = True
+    result.update(
+        {
+            "insertions": insertions,
+            "deletions": deletions,
+            "tests_touched": tests_touched,
+        }
+    )
+    if lockfiles_touched:
+        result["lockfiles_touched"] = lockfiles_touched
+    if flags:
+        result["flags"] = flags[:8]
+    return result
 
 
 @dataclass
@@ -251,6 +523,14 @@ class TaskRecord:
             data["result_file"] = self.result_file
         if self.diff_scope:
             data["diff_scope"] = self.diff_scope
+        verification = build_verification_summary(
+            self.git_status,
+            self.git_diff,
+            self.git_diff_stat,
+            read_only=self.read_only,
+        )
+        if verification is not None:
+            data["verification"] = verification
         if self.status in ("timeout", "failed", "cancelled"):
             partial = self.accumulated_partial_text()
             if partial and not self.result:

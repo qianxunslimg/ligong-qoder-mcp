@@ -13,11 +13,13 @@ from .git_ops import resolve_managed_repo_dir
 
 # Debounced thresholds for PreInvocation agent-usage-reminder (profile-aware).
 EDIT_REMINDER_THRESHOLD = 3
-EXPLORE_REMINDER_THRESHOLD = 5
+EXPLORE_REMINDER_THRESHOLD = 8
 CONTEXT_REFRESH_STEP_THRESHOLD = 40
 COOLDOWN_PLANNER_STEPS = 12
+PHASE0_REFRESH_COOLDOWN_STEPS = 40
 POST_LIGONG_BADGE_DRIFT_STEPS = 8
 LARGE_CONTEXT_COMPACT_THRESHOLD_TOKENS = 180_000
+SEVERE_CONTEXT_ROT_THRESHOLD_TOKENS = 250_000
 COMPACT_HINT_COOLDOWN_STEPS = 30
 
 _PROFILE_HOOK_CONFIG: dict[str, dict[str, int | bool]] = {
@@ -39,8 +41,8 @@ _PROFILE_HOOK_CONFIG: dict[str, dict[str, int | bool]] = {
     "eco": {
         "nudge_edits": True,
         "edit_threshold": 2,
-        "explore_threshold": 4,
-        "phase0_step_threshold": 24,
+        "explore_threshold": 6,
+        "phase0_step_threshold": 36,
     },
 }
 
@@ -750,18 +752,25 @@ def handle_pre_invocation(
         and (total_steps - last_compact_step) >= COMPACT_HINT_COOLDOWN_STEPS
     ):
         ctx_k = round(latest_ctx / 1000)
-        compact_tip = (
-            f" [Context Quota Tip: active session context has reached ~{ctx_k}k tokens, "
-            "causing costly full-window cache refills on every step or idle pause — "
-            "briefly suggest `/compact` (or starting a fresh chat anchored on the saved doc) at the end of your reply when reaching a clean milestone.]"
-        )
+        if latest_ctx >= SEVERE_CONTEXT_ROT_THRESHOLD_TOKENS:
+            compact_tip = (
+                f" [Context Rot Alert: session context has reached ~{ctx_k}k tokens, which degrades "
+                "reasoning precision and constraint recall — proactively alert the user in your reply "
+                "to run `/compact` or open a fresh session.]"
+            )
+        else:
+            compact_tip = (
+                f" [Context Quota Tip: active session context has reached ~{ctx_k}k tokens, "
+                "causing costly full-window cache refills on every step or idle pause — "
+                "briefly suggest `/compact` (or starting a fresh chat anchored on the saved doc) at the end of your reply when reaching a clean milestone.]"
+            )
 
     # Case 0: `ligong` was ALREADY used earlier in this turn, then many post-Ligong steps ran
     # (e.g. browser/CI verification + doc updates). Remind once not to forget the attribution
     # footer badge (and in `eco`/`balanced`, hand off any new heavy edits/doc rewrites).
     if t_stats["ligong_used_in_turn"]:
-        edit_limit = int(cfg["edit_threshold"])
-        explore_limit = int(cfg["explore_threshold"])
+        edit_limit = max(int(cfg["edit_threshold"]), 3)
+        explore_limit = int(cfg["explore_threshold"]) + 2
         post_distinct_edits = len(t_stats["post_ligong_edited_files"])
         post_crossed_edit = bool(cfg["nudge_edits"]) and (
             t_stats["post_ligong_edit_calls"] >= edit_limit or post_distinct_edits >= edit_limit
@@ -818,15 +827,19 @@ def handle_pre_invocation(
 
     # Case 1: Long-session start-of-turn Phase 0 refresh (debounced once per user turn).
     if inv_num == 0 and state.get("last_phase0_turn") != turn_anchor:
+        last_phase0_step = int(state.get("last_phase0_step") or -999)
         need_phase0 = (
             total_steps >= int(cfg["phase0_step_threshold"])
             and not t_stats["ligong_used_recently"]
+            and (total_steps - last_phase0_step) >= PHASE0_REFRESH_COOLDOWN_STEPS
         )
         if need_phase0 or compact_tip:
             if state_path:
-                state["last_phase0_turn"] = turn_anchor
+                if need_phase0:
+                    state["last_phase0_step"] = total_steps
                 if compact_tip:
                     state["last_compact_hint_step"] = total_steps
+                state["last_phase0_turn"] = turn_anchor
                 _save_hook_state(state_path, state)
             if not need_phase0:
                 return {
@@ -891,10 +904,10 @@ def handle_pre_invocation(
         )
     elif profile == "eco":
         nudge_body = (
-            f"[Ligong Agent-Usage Reminder · eco] STOP solo local work — detected {detail} on Brain in `eco` (Worker-First) mode. "
-            "Even if this turn also involves SSH/browser/external steps, package all remaining local repo search, worktree edits, "
-            "tests, and long-form doc updates into ONE `ligong run` or `ligong batch` call RIGHT NOW "
-            "(pin coordinates you already found and review only the returned summary/`git_diff`)."
+            f"[Ligong Agent-Usage Reminder · eco] Detected {detail} on Brain in `eco` (Worker-First) mode. "
+            "Reading a few key files to build an exact spec is fine — avoid blind handoffs — but once you have the coordinates, "
+            "delegate bulk repo search, coding/tests, and long doc updates via ONE `ligong run` or `ligong batch` call "
+            "(pin exact paths/anchors and review the returned `verification`/diff)."
         )
     else:
         nudge_body = (

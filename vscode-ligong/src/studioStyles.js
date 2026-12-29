@@ -480,6 +480,38 @@ const STUDIO_CSS = `
     font-variant-numeric: tabular-nums;
   }
   .btn-pair { display: flex; gap: 4px; flex-shrink: 0; }
+
+  .job-tip {
+    position: fixed; z-index: 90; pointer-events: none;
+    max-width: min(300px, calc(100vw - 18px)); min-width: 180px;
+    padding: 8px 10px; border-radius: 8px;
+    background: color-mix(in srgb, var(--vscode-editorHoverWidget-background, #181b21) 96%, transparent);
+    color: var(--vscode-editorHoverWidget-foreground, var(--fg));
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(8px);
+    font-size: 11.5px; line-height: 1.45;
+    opacity: 0; transform: translateY(3px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    word-break: break-word;
+  }
+  .job-tip.show { opacity: 1; transform: translateY(0); }
+  .job-tip-title {
+    font-weight: 500; color: var(--fg); margin-bottom: 5px;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .job-tip-meta {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px;
+    font-size: 10px; color: var(--muted); font-family: var(--mono);
+  }
+  .job-tip-meta span + span::before {
+    content: '·'; margin-right: 6px; opacity: 0.45;
+  }
+  .job-tip-err {
+    margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--border);
+    font-size: 10.5px; color: #fda4af; font-family: var(--mono);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
   .hidden { display: none !important; }
 `;
 

@@ -190,7 +190,7 @@ print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 1200, "c
                 self.assertEqual(rec.result, "All checks passed cleanly.")
                 self.assertEqual(rec.reported_input_tokens, 1200)
                 self.assertEqual(rec.reported_output_tokens, 85)
-                self.assertEqual(rec.turns_completed, 3)
+                self.assertEqual(rec.turns_completed, 2)
 
                 captured_env = json.loads(env_dump.read_text(encoding="utf-8"))
                 self.assertEqual(captured_env["LIGONG_WORKER"], "1")

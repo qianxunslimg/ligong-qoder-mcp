@@ -21,6 +21,7 @@ from ..config import (
     read_persisted_preferences,
     trace_enabled,
 )
+from ..events import is_mutating_shell_command
 from ..jobs import append_progress_entry
 from ..tasks import _emit_task_event, _write_task_meta
 
@@ -708,7 +709,10 @@ class CodexBackend:
                     activity = f"thinking:{thinking.replace(chr(10), ' ')[:100]}"
             elif itype == "command_execution":
                 _finish_tool_item()
-                cmd = str(item.get("command") or "")[:60]
+                raw_cmd = str(item.get("command") or "")
+                if is_mutating_shell_command(raw_cmd):
+                    record.write_tool_calls += 1
+                cmd = raw_cmd[:60]
                 tool_lbl = f"Bash({cmd})" if cmd else "Bash"
                 tools = [tool_lbl]
                 activity = f"tool:{tool_lbl}"
@@ -738,17 +742,23 @@ class CodexBackend:
             else:
                 return True
 
-            record.turns_completed += 1
+            is_pure_thinking = bool(thinking) and not bool(tools) and not bool(text)
+            if not is_pure_thinking:
+                record.turns_completed += 1
             if tools:
                 record.tool_calls_completed += len(tools)
             if not trace_enabled():
-                activity = "tool call" if tools else "assistant"
+                activity = "tool call" if tools else ("thinking" if is_pure_thinking else "assistant")
                 tools, thinking, text_for_trace = [], None, None
             else:
                 text_for_trace = text
 
             if activity:
-                record.last_activity = f"turn {record.turns_completed}: {activity}"
+                record.last_activity = (
+                    f"turn {record.turns_completed}: {activity}"
+                    if record.turns_completed > 0
+                    else activity
+                )
                 if tools:
                     record.tool_trace.append(record.last_activity)
                     if len(record.tool_trace) > 100:
@@ -795,17 +805,20 @@ class CodexBackend:
                     record.reported_input_tokens += int(inp)
                 if isinstance(out, (int, float)):
                     record.reported_output_tokens += int(out)
-            if record.last_assistant_text:
-                # A completed turn with a valid assistant message supersedes transient reconnect warnings.
-                record.error = None
-                record.result = record.last_assistant_text
-            record.last_activity = "finished (completed)"
+            if not record.timeout_reason:
+                if record.last_assistant_text:
+                    # A completed turn with a valid assistant message supersedes transient reconnect warnings.
+                    record.error = None
+                    record.result = record.last_assistant_text
+                record.last_activity = "finished (completed)"
             _write_task_meta(record)
             return True
 
         if etype == "error":
             # Transient reconnect / stream warnings (e.g. "Reconnecting... 1/2"):
             # preserve as error if the process never reaches a clean turn.completed.
+            if record.timeout_reason:
+                return True
             err_obj = obj.get("error")
             if isinstance(err_obj, dict) and err_obj.get("message"):
                 msg = str(err_obj["message"])
@@ -819,6 +832,9 @@ class CodexBackend:
         if etype == "turn.failed":
             record._active_tool_ids.clear()
             record.in_tool_call = False
+            if record.timeout_reason:
+                _write_task_meta(record)
+                return True
             err_obj = obj.get("error")
             if isinstance(err_obj, dict) and err_obj.get("message"):
                 msg = str(err_obj["message"])

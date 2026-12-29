@@ -456,7 +456,7 @@ class TestHooks(unittest.TestCase):
             # Debounced on subsequent steps in the same turn
             self.assertEqual(dispatch_hook_payload(p_post, home_dir=root, env=env), {})
 
-            # 2) Post-Ligong new solo file edits in `eco` mode trigger Post-Task Reminder
+            # 2) Post-Ligong new solo file edits in `eco` mode trigger Post-Task Reminder (>=3 edits)
             t_post_edit = root / "post_edit.jsonl"
             _write_transcript(
                 t_post_edit,
@@ -475,6 +475,7 @@ class TestHooks(unittest.TestCase):
                         "tool_calls": [
                             {"name": "edit_file", "args": {"Path": "/work/docs/a.md"}},
                             {"name": "edit_file", "args": {"Path": "/work/docs/b.md"}},
+                            {"name": "edit_file", "args": {"Path": "/work/docs/c.md"}},
                         ],
                     },
                 ],
@@ -525,6 +526,251 @@ class TestHooks(unittest.TestCase):
             self.assertIn("/compact", r_huge["injectSteps"][0]["systemMessage"]["systemMessage"])
             # Cooldown suppresses immediate next turn
             self.assertEqual(dispatch_hook_payload(p_huge, home_dir=root, env=env), {})
+
+    def test_pre_invocation_phase0_refresh_cooldown(self) -> None:
+        from ligong.hooks import PHASE0_REFRESH_COOLDOWN_STEPS
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"enabled": True, "profile": "balanced"}), encoding="utf-8")
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            def _turn_transcript(name: str, model_steps: int) -> Path:
+                t = root / f"{name}.jsonl"
+                steps = [
+                    {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": []}
+                    for _ in range(model_steps)
+                ]
+                steps.append({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Continue"})
+                _write_transcript(t, steps)
+                return t
+
+            def _payload(t: Path, artifact: str) -> dict:
+                return {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t),
+                    "artifactDirectoryPath": str(root / artifact),
+                }
+
+            artifact = "art_phase0"
+            # Turn 1: 46 total steps >= 40 -> fires and records last_phase0_step = 46
+            t1 = _turn_transcript("t1", 45)
+            r1 = dispatch_hook_payload(_payload(t1, artifact), home_dir=root, env=env)
+            self.assertIn("Ligong Phase-0 Gate", r1["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # Turn 2: 50 total steps, only 4 steps elapsed (< 40) -> silent (no per-turn spam)
+            t2 = _turn_transcript("t2", 49)
+            self.assertEqual(dispatch_hook_payload(_payload(t2, artifact), home_dir=root, env=env), {})
+
+            # Turn 3: 46 + 40 = 86 total steps -> fires again once cooldown has elapsed
+            self.assertGreaterEqual(PHASE0_REFRESH_COOLDOWN_STEPS, 40)
+            t3 = _turn_transcript("t3", 85)
+            r3 = dispatch_hook_payload(_payload(t3, artifact), home_dir=root, env=env)
+            self.assertIn("Ligong Phase-0 Gate", r3["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_pre_invocation_explore_thresholds_per_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            def _transcript(name: str, read_count: int) -> Path:
+                t = root / f"{name}.jsonl"
+                _write_transcript(
+                    t,
+                    [
+                        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Explore repo"},
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {"name": "read_file", "args": {"Path": f"/work/r{i}.py"}}
+                                for i in range(read_count)
+                            ],
+                        },
+                    ],
+                )
+                return t
+
+            def _payload(t: Path, artifact: str) -> dict:
+                return {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 1,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t),
+                    "artifactDirectoryPath": str(root / artifact),
+                }
+
+            # eco: 5 read-only steps silent, 6 fires
+            state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
+            self.assertEqual(
+                dispatch_hook_payload(_payload(_transcript("eco5", 5), "art_eco5"), home_dir=root, env=env),
+                {},
+            )
+            r_eco6 = dispatch_hook_payload(
+                _payload(_transcript("eco6", 6), "art_eco6"), home_dir=root, env=env
+            )
+            msg_eco6 = r_eco6["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Ligong Agent-Usage Reminder · eco", msg_eco6)
+            self.assertNotIn("STOP solo local work", msg_eco6)
+            self.assertIn("blind handoffs", msg_eco6)
+
+            # balanced: 7 read-only steps silent, 8 fires
+            state_file.write_text(json.dumps({"enabled": True, "profile": "balanced"}), encoding="utf-8")
+            self.assertEqual(
+                dispatch_hook_payload(_payload(_transcript("bal7", 7), "art_bal7"), home_dir=root, env=env),
+                {},
+            )
+            r_bal8 = dispatch_hook_payload(
+                _payload(_transcript("bal8", 8), "art_bal8"), home_dir=root, env=env
+            )
+            self.assertIn(
+                "Ligong Agent-Usage Reminder · balanced",
+                r_bal8["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
+    def test_post_ligong_acceptance_review_grace_window(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            def _transcript(name: str, followups: list[dict]) -> Path:
+                t = root / f"{name}.jsonl"
+                _write_transcript(
+                    t,
+                    [
+                        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Run and review"},
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {"name": "run_command", "args": {"CommandLine": 'ligong run --cwd /work "fix"'}}
+                            ],
+                        },
+                        *followups,
+                    ],
+                )
+                return t
+
+            def _payload(t: Path, artifact: str) -> dict:
+                return {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 3,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t),
+                    "artifactDirectoryPath": str(root / artifact),
+                }
+
+            def _edit_step(count: int) -> dict:
+                return {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "edit_file", "args": {"Path": f"/work/docs/{i}.md"}}
+                        for i in range(count)
+                    ],
+                }
+
+            def _read_step(count: int) -> dict:
+                return {
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "read_file", "args": {"Path": f"/work/f{i}.py"}} for i in range(count)
+                    ],
+                }
+
+            # eco post-Ligong: 2 tiny edits do not fire; 3 fire
+            self.assertEqual(
+                dispatch_hook_payload(
+                    _payload(_transcript("grace_edit2", [_edit_step(2)]), "art_ge2"),
+                    home_dir=root,
+                    env=env,
+                ),
+                {},
+            )
+            r_edit3 = dispatch_hook_payload(
+                _payload(_transcript("grace_edit3", [_edit_step(3)]), "art_ge3"), home_dir=root, env=env
+            )
+            self.assertIn(
+                "Ligong Post-Task Reminder",
+                r_edit3["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
+            # eco explore_limit=6 -> grace allows 7 reads; 8 fire
+            self.assertEqual(
+                dispatch_hook_payload(
+                    _payload(_transcript("grace_read7", [_read_step(7)]), "art_gr7"),
+                    home_dir=root,
+                    env=env,
+                ),
+                {},
+            )
+            r_read8 = dispatch_hook_payload(
+                _payload(_transcript("grace_read8", [_read_step(8)]), "art_gr8"), home_dir=root, env=env
+            )
+            self.assertIn(
+                "Ligong Post-Task Reminder",
+                r_read8["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+
+    def test_tiered_context_rot_alert(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"enabled": True, "profile": "balanced"}), encoding="utf-8")
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            def _context_tip(name: str, cache_tokens: int) -> str:
+                t = root / f"{name}.jsonl"
+                _write_transcript(
+                    t,
+                    [
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "input_tokens": 5000,
+                            "cache_read_tokens": cache_tokens,
+                            "output_tokens": 400,
+                            "tool_calls": [
+                                {"name": "run_command", "args": {"CommandLine": 'ligong run --cwd /work "ok"'}}
+                            ],
+                        },
+                        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Next phase"},
+                    ],
+                )
+                payload = {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 0,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t),
+                    "artifactDirectoryPath": str(root / f"art_{name}"),
+                }
+                res = dispatch_hook_payload(payload, home_dir=root, env=env)
+                return res["injectSteps"][0]["systemMessage"]["systemMessage"]
+
+            # 190k (input 5k + cache 185k) -> Context Quota Tip, not severe alert
+            msg_190 = _context_tip("ctx190", 185_000)
+            self.assertIn("Context Quota Tip", msg_190)
+            self.assertNotIn("Context Rot Alert", msg_190)
+
+            # 260k -> severe Context Rot Alert
+            msg_260 = _context_tip("ctx260", 255_000)
+            self.assertIn("Context Rot Alert", msg_260)
+            self.assertIn("~260k", msg_260)
 
     def test_path_rule_disable_silences_hooks_for_matching_cwd_only(self) -> None:
         with tempfile.TemporaryDirectory() as d:

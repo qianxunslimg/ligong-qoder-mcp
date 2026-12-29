@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import time
 from pathlib import Path
 from typing import Any
@@ -25,9 +27,243 @@ _WRITE_TOOL_NAMES = frozenset(
 )
 
 
+_SHELL_TOOL_NAMES = frozenset(
+    {
+        "bash",
+        "shell",
+        "run_command",
+        "execute_command",
+        "terminal",
+    }
+)
+
+_MUTATING_GIT_SUBCOMMANDS = frozenset(
+    {
+        "add",
+        "commit",
+        "apply",
+        "am",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "push",
+        "mv",
+        "rm",
+    }
+)
+_FS_MUTATING_COMMANDS = frozenset({"cp", "mv", "rm", "mkdir", "touch", "install"})
+_GIT_OPTIONS_WITH_VALUE = frozenset(
+    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+)
+_SHELL_COMMAND_WRAPPERS = frozenset({"sudo", "env", "command", "nohup", "time", "exec"})
+
+_SHELL_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|\n()]")
+_OUTPUT_REDIRECT_RE = re.compile(
+    r"(?<![=<>!-])(?P<fd>[0-9]*)(?P<op>>>|>(?!=))(?P<space>\s*)(?P<target>[^\s;&|<>()]*)"
+)
+_INLINE_WRITE_RE = re.compile(r"\.(?:write_text|write_bytes|writeFileSync|appendFileSync)\s*\(")
+_OPEN_CALL_RE = re.compile(
+    r"(?P<dot>\.)?\bopen\s*\((?P<args>(?:[^()\n]|\([^()\n]*\)){0,500})\)"
+)
+_QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_QUOTED_LITERAL_RE = re.compile(r"^(?P<q>['\"])(?P<val>[^'\"\n]*)(?P=q)$")
+_MODE_KWARG_RE = re.compile(r"^mode\s*=\s*(?P<q>['\"])(?P<val>[^'\"\n]*)(?P=q)$")
+_INPLACE_SHORT_FLAG_RE = re.compile(r"^-[A-Za-z]*i[A-Za-z]*(?:\..*)?$")
+
+
 def _is_write_tool_label(label: str) -> bool:
     name = label.split("(", 1)[0].strip().lower()
     return name in _WRITE_TOOL_NAMES
+
+
+def _is_shell_tool_name(name: str) -> bool:
+    return name.strip().lower() in _SHELL_TOOL_NAMES
+
+
+def _is_write_mode(mode: str) -> bool:
+    base = mode.split(":", 1)[0].strip().lower()
+    if not base or any(ch not in "rbtwaxu+" for ch in base):
+        return False
+    return any(ch in base for ch in ("w", "a", "x", "+"))
+
+
+def _has_output_redirect_to_file(command: str) -> bool:
+    unquoted = _QUOTED_SPAN_RE.sub("_Q_", command)
+    for match in _OUTPUT_REDIRECT_RE.finditer(unquoted):
+        if match.group("fd") == "2":
+            continue
+        target = match.group("target")
+        if not target or target.startswith("&") or target == "/dev/null":
+            continue
+        return True
+    return False
+
+
+def _open_call_mutates(is_method: bool, args: str) -> bool:
+    positional = 0
+    for raw_arg in args.split(","):
+        arg = raw_arg.strip()
+        if not arg:
+            continue
+        kw_match = _MODE_KWARG_RE.match(arg)
+        if kw_match:
+            if _is_write_mode(kw_match.group("val")):
+                return True
+            continue
+        if "=" in arg and not arg.startswith(("'", '"')):
+            continue
+        lit_match = _QUOTED_LITERAL_RE.match(arg)
+        if (
+            lit_match
+            and ((is_method and positional <= 1) or (not is_method and positional == 1))
+            and _is_write_mode(lit_match.group("val"))
+        ):
+            return True
+        positional += 1
+    return False
+
+
+def _has_inline_script_write(command: str) -> bool:
+    if _INLINE_WRITE_RE.search(command):
+        return True
+    for match in _OPEN_CALL_RE.finditer(command):
+        if _open_call_mutates(bool(match.group("dot")), match.group("args")):
+            return True
+    return False
+
+
+def _command_basename(token: str) -> str:
+    return token.rsplit("/", 1)[-1].lower()
+
+
+def _split_command_tokens(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment)
+    except ValueError:
+        return segment.split()
+
+
+def _has_git_flag(args: list[str], flag: str) -> bool:
+    return any(
+        tok == flag or (tok.startswith(flag) and not tok.startswith("--")) for tok in args
+    )
+
+
+def _is_mutating_git(args: list[str]) -> bool:
+    index = 0
+    while index < len(args):
+        tok = args[index]
+        if tok in _GIT_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if tok.startswith("-"):
+            index += 1
+            continue
+        subcommand = tok
+        rest = args[index + 1 :]
+        if subcommand in _MUTATING_GIT_SUBCOMMANDS:
+            return True
+        if subcommand == "checkout":
+            return _has_git_flag(rest, "-b") or _has_git_flag(rest, "-B")
+        if subcommand == "switch":
+            return _has_git_flag(rest, "-c") or _has_git_flag(rest, "-C")
+        if subcommand == "stash":
+            for arg in rest:
+                if arg.startswith("-"):
+                    continue
+                return arg in ("pop", "apply")
+        return False
+    return False
+
+
+def _is_mutating_tee(args: list[str]) -> bool:
+    for tok in args:
+        if tok.startswith("-"):
+            continue
+        if tok in ("/dev/null", "/dev/stdout", "/dev/stderr"):
+            continue
+        return True
+    return False
+
+
+def _is_mutating_tokens_at(tokens: list[str]) -> bool:
+    if not tokens:
+        return False
+    base = _command_basename(tokens[0])
+    rest = tokens[1:]
+    if base in _FS_MUTATING_COMMANDS:
+        return True
+    if base == "tee":
+        return _is_mutating_tee(rest)
+    if base in ("sed", "perl"):
+        return any(
+            tok == "--in-place"
+            or tok.startswith("--in-place=")
+            or bool(_INPLACE_SHORT_FLAG_RE.match(tok))
+            for tok in rest
+        )
+    if base == "patch":
+        return True
+    if base == "git":
+        return _is_mutating_git(rest)
+    return False
+
+
+def _segment_mutates(segment: str) -> bool:
+    tokens = _split_command_tokens(segment)
+    index = 0
+    while index < len(tokens):
+        tok = tokens[index]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            index += 1
+            continue
+        if _command_basename(tok) in _SHELL_COMMAND_WRAPPERS:
+            index += 1
+            continue
+        return _is_mutating_tokens_at(tokens[index:])
+    return False
+
+
+def is_mutating_shell_command(command: str) -> bool:
+    """Return True only when a shell command clearly mutates files or git state."""
+    if not command or not command.strip():
+        return False
+    if _has_output_redirect_to_file(command):
+        return True
+    if _has_inline_script_write(command):
+        return True
+    for segment in _SHELL_SEGMENT_SPLIT_RE.split(command):
+        if segment.strip() and _segment_mutates(segment):
+            return True
+    return False
+
+
+def _count_assistant_write_calls(obj: dict[str, Any]) -> int:
+    msg = obj.get("message")
+    if not isinstance(msg, dict):
+        return 0
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return 0
+    count = 0
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        name = str(block.get("name", ""))
+        if _is_write_tool_label(name):
+            count += 1
+            continue
+        if not _is_shell_tool_name(name):
+            continue
+        inp = block.get("input")
+        if not isinstance(inp, dict):
+            continue
+        cmd = inp.get("command")
+        if not isinstance(cmd, str) or not cmd:
+            cmd = inp.get("cmd")
+        if isinstance(cmd, str) and is_mutating_shell_command(cmd):
+            count += 1
+    return count
 
 
 def _extract_session_id(obj: Any) -> str | None:
@@ -152,6 +388,8 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
     if etype == "error":
         record.last_event_at = time.monotonic()
         record.last_event_ts = time.time()
+        if record.timeout_reason:
+            return True
         detail = _extract_error_detail(obj) or json.dumps(obj, ensure_ascii=False)[:400]
         record.error = detail
         record.last_activity = f"error: {detail[:120]}"
@@ -193,18 +431,24 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
         record.in_tool_call = False
         _write_task_meta(record)
     elif etype == "assistant":
-        record.turns_completed += 1
         activity, text, thinking, tools = _parse_assistant_event(obj)
+        is_pure_thinking = bool(thinking) and not bool(tools) and not bool(text)
         has_tools = bool(tools)
+        if not is_pure_thinking:
+            record.turns_completed += 1
         if has_tools:
             record.tool_calls_completed += len(tools)
-            record.write_tool_calls += sum(1 for t in tools if _is_write_tool_label(t))
+            record.write_tool_calls += _count_assistant_write_calls(obj)
         if not trace_enabled():
-            activity = "tool call" if has_tools else "assistant"
+            activity = "tool call" if has_tools else ("thinking" if is_pure_thinking else "assistant")
             tools, thinking, text = [], None, None
         record.in_tool_call = has_tools
         if activity:
-            record.last_activity = f"turn {record.turns_completed}: {activity}"
+            record.last_activity = (
+                f"turn {record.turns_completed}: {activity}"
+                if record.turns_completed > 0
+                else activity
+            )
             if has_tools:
                 record.tool_trace.append(record.last_activity)
                 if len(record.tool_trace) > 100:
@@ -250,20 +494,25 @@ def _ingest_qoder_event(record: TaskRecord, obj: dict[str, Any]) -> bool:
             obj.get("is_error") or str(obj.get("subtype", "")).startswith("error")
         )
         err_detail = _extract_error_detail(obj)
-        if (
+        has_res_text = bool(
             isinstance(res_text, str)
             and res_text.strip()
             or isinstance(res_text, (dict, list))
             and res_text
-        ):
-            record.result = res_text
-        elif err_detail:
-            record.error = err_detail
+        )
+        if record.timeout_reason:
+            if has_res_text and not is_err_result:
+                record.result = res_text
         else:
-            record.error = "qodercli emitted an empty or invalid result event"
-        record.last_activity = f"finished ({obj.get('subtype', 'done')})"
-        if is_err_result and not record.error:
-            record.error = err_detail or str(res_text or "qodercli reported error")
+            if has_res_text:
+                record.result = res_text
+            elif err_detail:
+                record.error = err_detail
+            else:
+                record.error = "qodercli emitted an empty or invalid result event"
+            record.last_activity = f"finished ({obj.get('subtype', 'done')})"
+            if is_err_result and not record.error:
+                record.error = err_detail or str(res_text or "qodercli reported error")
 
         duration_api_ms = obj.get("duration_api_ms")
         if isinstance(duration_api_ms, (int, float)):

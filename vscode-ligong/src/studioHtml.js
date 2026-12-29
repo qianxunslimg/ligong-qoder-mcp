@@ -14,6 +14,7 @@ function buildStudioHtml(nonce) {
 </head>
 <body>
   <div class="toast" id="toastBar"></div>
+  <div class="job-tip hidden" id="jobTip" role="tooltip"></div>
 
   <div class="stack">
     <!-- 1. Header + Auto-Delegation Switch + Engine Controls -->
@@ -207,6 +208,163 @@ function buildStudioHtml(nonce) {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
 
+
+  let tipTimer = null;
+  let tipAnchor = null;
+  let tipTaskId = null;
+
+  function tipStatusText(j) {
+    if (!j || j.status === 'completed') return '';
+    if (j.status === 'running') return '运行中';
+    if (j.status === 'timeout') {
+      const map = {
+        max_turns: '步数触顶',
+        no_edit_spin: '无改动止损',
+        idle_timeout: '空闲超时',
+        max_runtime: '时长触顶',
+      };
+      return map[j.timeoutReason] || '超时';
+    }
+    if (j.status === 'cancelled') return '已取消';
+    if (j.status === 'crashed') return '已中断';
+    return '失败';
+  }
+
+  function tipHeadline(j) {
+    const summary = String(j.summary || '').trim();
+    if (summary) return summary;
+    const joined = String(j.summaryDetail || '').split(/\\r?\\n/).map(function (line) {
+      return line.replace(/[#*\\x60]/g, '').replace(/\\s+/g, ' ').trim();
+    }).filter(function (line) {
+      return line && !/^ID\\s*[:：]/i.test(line);
+    }).join(' ').trim();
+    const text = joined || String(j.label || '').trim();
+    return text.length > 110 ? text.slice(0, 109) + '…' : text;
+  }
+
+  function tipHtml(j) {
+    const meta = [
+      String(j.taskId || ''),
+      String(j.model || ''),
+      j.readOnly ? '只读' : '隔离',
+      tipStatusText(j),
+    ].filter(Boolean).map(function (part) {
+      return '<span>' + esc(part) + '</span>';
+    }).join('');
+    const err = (j.status !== 'completed' && j.error) ? String(j.error) : '';
+    const errText = err.length > 180 ? err.slice(0, 179) + '…' : err;
+    return '<div class="job-tip-title">' + esc(tipHeadline(j)) + '</div>'
+      + '<div class="job-tip-meta">' + meta + '</div>'
+      + (errText ? '<div class="job-tip-err">' + esc(errText) + '</div>' : '');
+  }
+
+  function hideJobTip() {
+    if (tipTimer) {
+      clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+    tipAnchor = null;
+    tipTaskId = null;
+    const tipEl = document.getElementById('jobTip');
+    if (!tipEl) return;
+    tipEl.classList.remove('show');
+    tipEl.classList.add('hidden');
+  }
+
+  function positionJobTip(tipEl, anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const tipW = tipEl.offsetWidth;
+    const tipH = tipEl.offsetHeight;
+    let left = Math.max(10, rect.left);
+    if (left + tipW > vw - 9) left = Math.max(6, vw - 9 - tipW);
+    let top = rect.bottom + 6;
+    if (top + tipH > vh - 6) top = rect.top - tipH - 6;
+    if (top < 6) top = 6;
+    tipEl.style.left = left + 'px';
+    tipEl.style.top = top + 'px';
+  }
+
+  function showJobTip(job, anchor, animate) {
+    const tipEl = document.getElementById('jobTip');
+    if (!tipEl || !job || !anchor) return;
+    tipEl.innerHTML = tipHtml(job);
+    tipEl.classList.remove('hidden');
+    if (animate !== false) tipEl.classList.remove('show');
+    positionJobTip(tipEl, anchor);
+    if (animate !== false) void tipEl.offsetHeight;
+    tipEl.classList.add('show');
+  }
+
+  function findTipJob(taskId) {
+    if (!currentSnap) return null;
+    const all = (currentSnap.activeJobs || []).concat(currentSnap.recentJobs || []);
+    return all.find(function (j) { return j.taskId === taskId; }) || null;
+  }
+
+  function syncJobTipAfterRender() {
+    if (!tipTaskId) return;
+    const nodes = document.querySelectorAll('[data-tip-id]');
+    let fresh = null;
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute('data-tip-id') === tipTaskId) {
+        fresh = nodes[i];
+        break;
+      }
+    }
+    if (!fresh || (typeof fresh.matches === 'function' && !fresh.matches(':hover'))) {
+      hideJobTip();
+      return;
+    }
+    tipAnchor = fresh;
+    const tipEl = document.getElementById('jobTip');
+    if (tipEl && !tipEl.classList.contains('hidden')) {
+      const job = findTipJob(tipTaskId);
+      if (job) {
+        showJobTip(job, fresh, false);
+      } else {
+        hideJobTip();
+      }
+    }
+  }
+
+  document.addEventListener('mouseover', function (e) {
+    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip-id]') : null;
+    if (!trigger) {
+      if (tipAnchor) hideJobTip();
+      return;
+    }
+    const taskId = trigger.getAttribute('data-tip-id');
+    if (trigger === tipAnchor && taskId === tipTaskId) return;
+    if (tipTimer) {
+      clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+    tipAnchor = trigger;
+    tipTaskId = taskId;
+    tipTimer = setTimeout(function () {
+      tipTimer = null;
+      if (tipTaskId !== taskId) return;
+      const anchor = (tipAnchor && document.body.contains(tipAnchor)) ? tipAnchor : null;
+      if (!anchor) return;
+      const job = findTipJob(taskId);
+      if (job) showJobTip(job, anchor, true);
+    }, 140);
+  });
+
+  document.addEventListener('mouseout', function (e) {
+    const from = e.target && e.target.closest ? e.target.closest('[data-tip-id]') : null;
+    if (!from) return;
+    if (e.relatedTarget && from.contains(e.relatedTarget)) return;
+    hideJobTip();
+  });
+
+  document.addEventListener('mouseleave', hideJobTip);
+  window.addEventListener('blur', hideJobTip);
+  document.addEventListener('scroll', hideJobTip, true);
+  document.addEventListener('click', hideJobTip, true);
+
   function showToast(text, isErr) {
     const bar = document.getElementById('toastBar');
     bar.textContent = text;
@@ -398,13 +556,6 @@ function buildStudioHtml(nonce) {
       pushRecentQuery({ limit: 6 });
     }
   });
-
-  function jobHoverTitle(j) {
-    const parts = [];
-    if (j && j.summaryDetail) parts.push(j.summaryDetail);
-    if (j && j.error && j.status !== 'completed') parts.push(j.error);
-    return parts.join('\\n');
-  }
 
   function stopButtonHtml(taskId) {
     const key = 'stop:' + taskId;
@@ -689,11 +840,9 @@ function buildStudioHtml(nonce) {
       const liveSec = Math.max(0, nowSec - (job.startedAt || nowSec));
       const modeTag = job.readOnly ? '只读' : '隔离';
       const isWatching = streamOpen && selectedStreamTaskId === job.taskId;
-      const tip = jobHoverTitle(job);
       return '<div class="active-wrap">'
         + '<div class="active-card' + (isWatching ? ' watching' : '')
-        + '" data-watch-card="' + esc(job.taskId) + '"'
-        + (tip ? ' title="' + esc(tip) + '"' : '') + '>'
+        + '" data-watch-card="' + esc(job.taskId) + '" data-tip-id="' + esc(job.taskId) + '">'
         + '<div class="active-top">'
         + '<div class="active-id">'
         + '<span class="status-dot pulse"></span>'
@@ -919,11 +1068,10 @@ function buildStudioHtml(nonce) {
       const hint = j.offloadHint ? (' · ' + j.offloadHint) : errSnippet;
       const stamp = fmtStamp(j.startedAt);
       const stampPrefix = stamp ? (stamp + ' · ') : '';
-      const tip = jobHoverTitle(j) || '点击展开事件流';
       const isWatching = streamOpen && selectedStreamTaskId === j.taskId;
       return '<div class="row-wrap">'
         + '<div class="row-item' + (isWatching ? ' watching' : '') + '">'
-        + '<div class="row-main" data-stream-row="' + esc(j.taskId) + '" title="' + esc(tip) + '">'
+        + '<div class="row-main" data-stream-row="' + esc(j.taskId) + '" data-tip-id="' + esc(j.taskId) + '">'
         + '<div class="row-title">'
         + '<span class="status-dot ' + dotCls + '"></span>'
         + '<span class="mono">' + esc(j.label) + '</span>'
@@ -1178,6 +1326,7 @@ function buildStudioHtml(nonce) {
     renderTelemetry(snap);
     renderRecentJobs(snap);
     renderLiveStream(snap);
+    syncJobTipAfterRender();
   }
 
   window.addEventListener('message', (event) => {
