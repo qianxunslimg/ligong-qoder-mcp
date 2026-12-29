@@ -634,14 +634,18 @@ test("mtime caches avoid redundant stats parsing and console includes setup/doct
 
   const html = buildStudioHtml("setup-nonce");
   assert.match(html, /id="setupBanner"/);
+  assert.match(html, /id="helpToggleBtn"/);
+  assert.match(html, /class="drawer hidden" id="helpDrawer"/);
   assert.match(html, /id="copyAiInstallBtn"/);
   assert.match(html, /id="setupWizardBtn"/);
   assert.match(html, /id="runDoctorBtn"/);
+  assert.match(html, /id="openDocsBtn"/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.match(extSrc, /ligong\.setupWizard/);
   assert.match(extSrc, /ligong\.runDoctor/);
   assert.match(extSrc, /copyAiInstallPrompt/);
+  assert.match(extSrc, /detectConfiguredBrains/);
   assert.doesNotMatch(extSrc, /createTerminal/);
 
   fs.rmSync(tmp, { recursive: true, force: true });

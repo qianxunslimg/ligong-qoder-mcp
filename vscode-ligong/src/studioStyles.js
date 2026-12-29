@@ -67,6 +67,7 @@ const STUDIO_CSS = `
   .header-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
   }
+  .header-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
   .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
   .logo-box {
     width: 28px; height: 28px; border-radius: 7px;
@@ -236,6 +237,7 @@ const STUDIO_CSS = `
     transition: all 0.14s ease;
   }
   .icon-btn:hover { color: var(--fg); border-color: var(--border-strong); }
+  .icon-btn.active { color: var(--sky); border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.10); }
   .icon-btn.spinning svg { animation: spin 0.8s linear infinite; color: var(--sky); }
   @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
@@ -409,11 +411,15 @@ const STUDIO_CSS = `
     font-variant-numeric: tabular-nums;
   }
   .btn-pair { display: flex; gap: 4px; flex-shrink: 0; }
-  .footer-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    padding: 2px 2px 0;
+  .help-meta {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 6px 8px; border-radius: 6px;
+    background: var(--surface-subtle); border: 1px solid var(--border);
+    font-size: 11px;
   }
-  .footer-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+  .help-meta-row { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
+  .help-meta-val { color: var(--fg); font-family: var(--mono); font-size: 10.5px; text-align: right; }
+  .help-actions { display: flex; flex-wrap: wrap; gap: 5px; }
   .hidden { display: none !important; }
 `;
 

@@ -10,6 +10,7 @@ const {
   DELEGATION_PROFILES,
   EFFORT_OPTIONS,
   computeTooltipSignature,
+  detectConfiguredBrains,
   formatDurationShort,
   formatStatusBarPresentation,
   formatTokenShort,
@@ -184,6 +185,7 @@ function activate(context) {
       ...snap,
       cliInstalled,
       cliVersion,
+      configuredBrains: detectConfiguredBrains(),
     };
   }
 
@@ -525,6 +527,12 @@ function activate(context) {
         break;
       case "runDoctor":
         executeDoctorCheck();
+        break;
+      case "switchModel":
+        vscode.commands.executeCommand("ligong.switchModel");
+        break;
+      case "openDocs":
+        vscode.env.openExternal(vscode.Uri.parse("https://github.com/qianxunslimg/ligong-qoder-mcp"));
         break;
       case "toggleMode":
         vscode.commands.executeCommand("ligong.toggleMode");
