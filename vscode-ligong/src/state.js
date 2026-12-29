@@ -831,6 +831,7 @@ function normalizeJob(taskId, meta, result, jobDir, nowSec, isRunning) {
     label,
     displayTitle,
     status,
+    timeoutReason: String(src.timeout_reason || (meta && meta.timeout_reason) || ""),
     backend: src.backend || (meta && meta.backend) || "qoder",
     model: src.model || (meta && meta.model) || "Auto",
     summary,

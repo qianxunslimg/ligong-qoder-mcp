@@ -429,11 +429,16 @@ async def _prepare_task_record(
     if output_dir and not read_only:
         raise ValueError("--output-dir requires --read-only")
     routing_cwd = await asyncio.to_thread(resolve_managed_repo_dir, str(cwd_path))
+    rule = match_path_rule(routing_cwd)
+    if rule and rule.get("action") == "disable":
+        raise ValueError(
+            f"Ligong is disabled for '{routing_cwd}' by path rule '{rule.get('path')}'. "
+            "Execute this task directly on Brain, or remove the rule via "
+            f"`ligong rules remove {rule.get('path')}`."
+        )
     selected_backend = backend
-    if selected_backend is None:
-        rule = match_path_rule(routing_cwd)
-        if rule and rule.get("action") in ("codex", "qoder"):
-            selected_backend = str(rule["action"])
+    if selected_backend is None and rule and rule.get("action") in ("codex", "qoder"):
+        selected_backend = str(rule["action"])
     backend_name = resolve_backend_name(selected_backend)
     backend_impl = get_backend(backend_name)
     effective_model = backend_impl.resolve_model(model)

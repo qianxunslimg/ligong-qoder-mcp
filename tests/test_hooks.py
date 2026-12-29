@@ -587,7 +587,7 @@ class TestHooks(unittest.TestCase):
                     "artifactDirectoryPath": str(home / artifact),
                 }
 
-            # Disable rule keeps PreInvocation silent for matching cwd
+            # Disable rule keeps mid-turn PreInvocation (inv_num=1) silent for matching cwd
             self.assertEqual(
                 dispatch_hook_payload(
                     _invocation_payload("/work/personal/app", "art_disabled"),
@@ -596,6 +596,80 @@ class TestHooks(unittest.TestCase):
                 ),
                 {},
             )
+            # Start-of-turn PreInvocation (inv_num=0) proactively informs Brain NOT to call ligong
+            start_turn = {
+                **_invocation_payload("/work/personal/app", "art_disabled_turn0"),
+                "invocationNum": 0,
+            }
+            notice = dispatch_hook_payload(start_turn, home_dir=home, env={})
+            self.assertIn("injectSteps", notice)
+            self.assertIn(
+                "Ligong Policy · Disabled",
+                notice["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+            # Debounced once per user turn
+            self.assertEqual(dispatch_hook_payload(start_turn, home_dir=home, env={}), {})
+
+            # PreToolUse blocks ligong run/batch/start targeting a disabled directory (including relative `.`)
+            for cmd in (
+                'ligong run --cwd /work/personal/app "do work"',
+                'ligong run --cwd . "do work"',
+                'ligong batch --tasks-file /tmp/t.json',
+            ):
+                denied = dispatch_hook_payload(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": "/work/personal/app",
+                        "workspacePaths": ["/work/personal/app"],
+                        "toolCall": {
+                            "id": "t_cmd",
+                            "name": "run_command",
+                            "args": {"CommandLine": cmd, "toolSummary": "Run task"},
+                        },
+                    },
+                    home_dir=home,
+                    env={},
+                )
+                self.assertEqual(denied.get("decision"), "deny", cmd)
+                self.assertIn("Disabled", denied.get("reason", ""))
+
+            # Explicit --cwd pointing outside disabled workspaces is still allowed
+            allowed_other = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreToolUse",
+                    "cwd": "/work/personal/app",
+                    "workspacePaths": ["/work/personal/app"],
+                    "toolCall": {
+                        "id": "t_other",
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": 'ligong run --cwd /work/normal/app "do work"',
+                            "toolSummary": "Run task",
+                        },
+                    },
+                },
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(allowed_other.get("decision"), "allow")
+
+            # MCP dispatch targeting disabled directory is also denied
+            denied_mcp = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreToolUse",
+                    "cwd": "/work/normal/app",
+                    "workspacePaths": ["/work/normal/app"],
+                    "toolCall": {
+                        "id": "t_mcp",
+                        "name": "mcp_ligong_dispatch_to_qoder",
+                        "args": {"cwd": "/work/secret/sub", "prompt": "do work"},
+                    },
+                },
+                home_dir=home,
+                env={},
+            )
+            self.assertEqual(denied_mcp.get("decision"), "deny")
+
             # Other directories still receive the delegation nudge
             nudged = dispatch_hook_payload(
                 _invocation_payload("/work/normal/app", "art_normal"),

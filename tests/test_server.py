@@ -660,6 +660,58 @@ class TestQoderMcpServer(unittest.TestCase):
             )
             self.assertEqual(overridden["backend"], "qoder")
 
+    def test_disable_path_rule_hard_blocks_prepare_and_start(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            disabled_dir = root / "learnspace" / "proj"
+            disabled_dir.mkdir(parents=True)
+            runs_dir = root / "runs"
+            state_file = root / "state.json"
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "path_rules": [
+                            {"path": str(root / "learnspace"), "action": "disable"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "LIGONG_STATE_FILE": str(state_file),
+                "LIGONG_RUNS_DIR": str(runs_dir),
+                "QODERCLI_BIN": "/nonexistent/qodercli",
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(ValueError) as ctx:
+                    asyncio.run(
+                        _prepare_task_record(
+                            "do work",
+                            str(disabled_dir),
+                            use_worktree=False,
+                            worktree_name=None,
+                            model="Auto",
+                            backend="qoder",
+                        )
+                    )
+                self.assertIn("disabled", str(ctx.exception).lower())
+
+                parser = build_parser()
+                args = parser.parse_args(
+                    ["start", "--cwd", str(disabled_dir), "--no-worktree", "do work"]
+                )
+                buf = StringIO()
+                with (
+                    mock.patch.object(cli_module, "check_recursion_guard", return_value=None),
+                    redirect_stdout(buf),
+                ):
+                    rc = asyncio.run(cli_module._cmd_start(args))
+                self.assertEqual(rc, 2)
+                payload = json.loads(buf.getvalue())
+                self.assertFalse(payload["ok"])
+                self.assertIn("disabled", payload["error"].lower())
+                self.assertFalse(runs_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

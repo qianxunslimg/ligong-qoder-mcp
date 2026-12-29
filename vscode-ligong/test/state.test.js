@@ -636,6 +636,9 @@ test("mtime caches avoid redundant stats parsing and console stays minimalist", 
   assert.doesNotMatch(html, /id="setupBanner"/);
   assert.doesNotMatch(html, /id="helpToggleBtn"/);
   assert.doesNotMatch(html, /id="helpDrawer"/);
+  assert.match(html, /步数触顶/);
+  assert.match(html, /无改动止损/);
+  assert.match(html, /空闲超时/);
 
   const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
   assert.doesNotMatch(extSrc, /createTerminal/);

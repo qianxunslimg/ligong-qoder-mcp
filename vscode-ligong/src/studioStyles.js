@@ -283,6 +283,12 @@ const STUDIO_CSS = `
     font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 4px;
     background: rgba(148, 163, 184, 0.10); color: var(--muted);
   }
+  .tag.amber {
+    background: rgba(245, 158, 11, 0.15); color: var(--amber);
+  }
+  .tag.rose {
+    background: rgba(244, 63, 94, 0.15); color: #fb7185;
+  }
 
   .active-list { display: flex; flex-direction: column; gap: 7px; }
   .active-wrap { display: flex; flex-direction: column; gap: 5px; }

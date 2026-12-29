@@ -680,7 +680,7 @@ function buildStudioHtml(nonce) {
     const recSig = JSON.stringify({
       items: recent.map(function (j) {
         return [
-          j.taskId, j.label, j.displayTitle, j.status, j.model, j.turns, j.durationSeconds,
+          j.taskId, j.label, j.displayTitle, j.status, j.timeoutReason, j.model, j.turns, j.durationSeconds,
           j.error, j.offloadHint, j.summary, j.summaryDetail, j.progressFile,
         ];
       }),
@@ -690,13 +690,30 @@ function buildStudioHtml(nonce) {
     lastRecentListSig = recSig;
     captureFeedScroll();
 
+    function statusBadge(j) {
+      if (j.status === 'completed') return null;
+      if (j.status === 'timeout') {
+        const map = {
+          max_turns: '步数触顶',
+          no_edit_spin: '无改动止损',
+          idle_timeout: '空闲超时',
+          max_runtime: '时长触顶',
+        };
+        return { text: map[j.timeoutReason] || '超时', cls: 'amber' };
+      }
+      if (j.status === 'cancelled') return { text: '已取消', cls: 'amber' };
+      if (j.status === 'crashed') return { text: '已中断', cls: 'rose' };
+      return { text: '失败', cls: 'rose' };
+    }
+
     recList.innerHTML = recent.map(function (j) {
-      const dotCls = j.status === 'completed' ? '' : (j.status === 'timeout' ? 'amber' : 'rose');
-      const statusNote = j.status === 'crashed' ? ' · 已中断' : (j.status === 'timeout' ? ' · 超时' : (j.status === 'failed' ? ' · 失败' : ''));
+      const dotCls = j.status === 'completed' ? '' : ((j.status === 'timeout' || j.status === 'cancelled') ? 'amber' : 'rose');
+      const badge = statusBadge(j);
+      const badgeHtml = badge ? '<span class="tag ' + badge.cls + '">' + esc(badge.text) + '</span>' : '';
       const errSnippet = (j.status !== 'completed' && j.error)
         ? (' · ' + (j.error.length > 52 ? j.error.slice(0, 51) + '…' : j.error))
         : '';
-      const hint = j.offloadHint ? (' · ' + j.offloadHint) : (errSnippet || statusNote);
+      const hint = j.offloadHint ? (' · ' + j.offloadHint) : errSnippet;
       const tip = jobHoverTitle(j) || '点击展开事件流';
       const isWatching = streamOpen && selectedStreamTaskId === j.taskId;
       return '<div class="row-wrap">'
@@ -706,6 +723,7 @@ function buildStudioHtml(nonce) {
         + '<span class="status-dot ' + dotCls + '"></span>'
         + '<span class="mono">' + esc(j.label) + '</span>'
         + '<span class="tag">' + esc(j.model) + '</span>'
+        + badgeHtml
         + '</div>'
         + '<div class="row-sub">' + j.turns + ' 步 · ' + fmtDur(j.durationSeconds) + esc(hint) + '</div>'
         + '</div>'

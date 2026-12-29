@@ -221,6 +221,21 @@ async def _cmd_start(args: argparse.Namespace) -> int:
         _print_json({"ok": False, "error": f"Working directory does not exist: {cwd_path}"})
         return 2
 
+    routing_cwd = resolve_managed_repo_dir(str(cwd_path))
+    path_rule = match_path_rule(routing_cwd)
+    if path_rule and path_rule.get("action") == "disable":
+        _print_json(
+            {
+                "ok": False,
+                "error": (
+                    f"Ligong is disabled for '{routing_cwd}' by path rule '{path_rule.get('path')}'. "
+                    "Execute this task directly on Brain, or remove the rule via "
+                    f"`ligong rules remove {path_rule.get('path')}`."
+                ),
+            }
+        )
+        return 2
+
     task_id = f"q-{uuid.uuid4().hex[:8]}"
     job_dir = get_job_dir(task_id).resolve()
     job_dir.mkdir(mode=0o700, parents=True, exist_ok=False)

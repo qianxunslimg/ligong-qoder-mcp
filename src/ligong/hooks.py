@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
 
 from .config import match_path_rule
+from .git_ops import resolve_managed_repo_dir
 
 # Debounced thresholds for PreInvocation agent-usage-reminder (profile-aware).
 EDIT_REMINDER_THRESHOLD = 3
@@ -159,6 +161,93 @@ def _extract_scope_excluded_tokens(gemini_md_path: Path) -> list[str]:
     return tokens
 
 
+_LIGONG_LAUNCH_SUBCMD_RE = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*"
+    r"(?:uv\s+run\s+)?(?:\S*/)?ligong\s+(?:run|batch|start)\b"
+)
+_HEREDOC_OPEN_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z0-9_]+))")
+_LIGONG_MCP_EXEC_TOOLS = frozenset(
+    {"dispatch_to_qoder", "run_qoder_batch", "start_qoder_task"}
+)
+
+
+def _strip_heredoc_bodies(cmd: str) -> str:
+    """Drop heredoc body lines while preserving shell commands before and after heredocs."""
+    out: list[str] = []
+    closing: str | None = None
+    for line in cmd.splitlines():
+        if closing is not None:
+            if line.strip() == closing:
+                closing = None
+            continue
+        m = _HEREDOC_OPEN_RE.search(line)
+        if m:
+            closing = m.group(1) or m.group(2) or m.group(3)
+            out.append(line[: m.start()])
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _is_ligong_launch_invocation(cmd: str) -> bool:
+    """Return True if a shell command launches `ligong run|batch|start` outside heredoc bodies."""
+    for seg in re.split(r"(?:&&|\|\||;|\n)", _strip_heredoc_bodies(cmd)):
+        if _LIGONG_LAUNCH_SUBCMD_RE.match(seg):
+            return True
+    return False
+
+
+def _matched_disable_rule(
+    cwd: str,
+    workspace_paths: list[str] | None = None,
+    *,
+    home_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str]] | None:
+    """Return `(matched_path, rule)` if `cwd` or any workspace path hits a `disable` path rule."""
+    candidates = [p for p in [cwd, *(workspace_paths or [])] if isinstance(p, str) and p.strip()]
+    for cand in candidates:
+        routing = resolve_managed_repo_dir(cand)
+        rule = match_path_rule(routing, home_dir=home_dir, env=env)
+        if rule and rule.get("action") == "disable":
+            return routing, rule
+    return None
+
+
+def _extract_ligong_cmd_cwd(cmd_line: str) -> str | None:
+    """Extract `--cwd <dir>` (or `--cwd=<dir>`) from a `ligong run|batch|start` shell command."""
+    try:
+        tokens = shlex.split(cmd_line)
+    except ValueError:
+        tokens = cmd_line.split()
+    for idx, tok in enumerate(tokens):
+        if tok == "--cwd" and idx + 1 < len(tokens):
+            return tokens[idx + 1]
+        if tok.startswith("--cwd=") and len(tok) > 6:
+            return tok[6:]
+    return None
+
+
+def _resolve_hook_target_cwd(
+    raw_target: str | None,
+    base_cwd: str,
+    workspace_paths: list[str] | None = None,
+) -> list[str]:
+    """Resolve an explicit `--cwd` / MCP `cwd` relative to the hook payload workspace."""
+    if raw_target is None or not raw_target.strip():
+        return [p for p in [base_cwd, *(workspace_paths or [])] if isinstance(p, str) and p.strip()]
+    cleaned = raw_target.strip()
+    if cleaned in {"$PWD", "${PWD}"}:
+        return [p for p in [base_cwd, *(workspace_paths or [])] if isinstance(p, str) and p.strip()]
+    p = Path(cleaned).expanduser()
+    if p.is_absolute():
+        return [str(p)]
+    anchors = [a for a in [base_cwd, *(workspace_paths or [])] if isinstance(a, str) and a.strip()]
+    if anchors:
+        return [str(Path(anchors[0]).expanduser() / p)]
+    return [cleaned]
+
+
 def is_excluded_workspace(
     cwd: str,
     workspace_paths: list[str],
@@ -175,8 +264,7 @@ def is_excluded_workspace(
     if not is_globally_enabled(home_dir=home_dir, env=env_map):
         return True
 
-    path_rule = match_path_rule(cwd, home_dir=home_dir, env=env_map)
-    if path_rule and path_rule.get("action") == "disable":
+    if _matched_disable_rule(cwd, workspace_paths, home_dir=home_dir, env=env_map):
         return True
 
     patterns: list[str] = []
@@ -382,9 +470,7 @@ def _state_file_for_payload(payload: dict[str, Any]) -> Path | None:
 
 def _is_ligong_worker_invocation(cmd: str) -> bool:
     """Return True if a shell command invokes `ligong run|batch|start|wait` at command start."""
-    # Check each top-level statement before any heredoc body (`<<`)
-    head = cmd.split("<<", 1)[0]
-    for seg in re.split(r"(?:&&|\|\||;|\n)", head):
+    for seg in re.split(r"(?:&&|\|\||;|\n)", _strip_heredoc_bodies(cmd)):
         if _LIGONG_EXEC_SUBCMD_RE.match(seg):
             return True
     return False
@@ -426,6 +512,27 @@ def handle_pre_tool_use(
         if env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}:
             return allow
         cmd = str(args.get("CommandLine") or "")
+        if _is_ligong_launch_invocation(cmd):
+            cwd = str(payload.get("cwd") or "")
+            workspaces = payload.get("workspacePaths")
+            ws_list = workspaces if isinstance(workspaces, list) else []
+            cmd_cwd = _extract_ligong_cmd_cwd(_strip_heredoc_bodies(cmd))
+            targets = _resolve_hook_target_cwd(cmd_cwd, cwd, ws_list)
+            disabled = (
+                _matched_disable_rule(targets[0], targets[1:], home_dir=home_dir, env=env_map)
+                if targets
+                else None
+            )
+            if disabled is not None:
+                matched_path, rule = disabled
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"[Ligong Policy · Disabled] Ligong is disabled for '{matched_path}' "
+                        f"by user path rule '{rule.get('path')}'. Do NOT call ligong here — "
+                        "handle this task directly on Brain."
+                    ),
+                }
         if _is_ligong_worker_invocation(cmd):
             new_summary = _prefix_ligong_tool_summary(str(args.get("toolSummary") or ""))
             if new_summary is not None:
@@ -435,9 +542,33 @@ def handle_pre_tool_use(
                 }
         return allow
 
+    env_map = env if env is not None else os.environ
     cwd = str(payload.get("cwd") or "")
     workspaces = payload.get("workspacePaths")
     ws_list = workspaces if isinstance(workspaces, list) else []
+
+    if (
+        tool_name in _LIGONG_MCP_EXEC_TOOLS
+        or any(tool_name.endswith(f"_{m}") for m in _LIGONG_MCP_EXEC_TOOLS)
+    ) and env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() not in {"1", "true", "yes"}:
+        mcp_cwd = str(args.get("cwd") or "").strip()
+        targets = _resolve_hook_target_cwd(mcp_cwd, cwd, ws_list)
+        disabled = (
+            _matched_disable_rule(targets[0], targets[1:], home_dir=home_dir, env=env_map)
+            if targets
+            else None
+        )
+        if disabled is not None:
+            matched_path, rule = disabled
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"[Ligong Policy · Disabled] Ligong is disabled for '{matched_path}' "
+                    f"by user path rule '{rule.get('path')}'. Do NOT call ligong here — "
+                    "handle this task directly on Brain."
+                ),
+            }
+
     if is_excluded_workspace(cwd, ws_list, home_dir=home_dir, env=env):
         return allow
 
@@ -473,9 +604,53 @@ def handle_pre_invocation(
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Inject a debounced `agent-usage-reminder` when Brain drifts outside its active profile role."""
+    env_map = env if env is not None else os.environ
     cwd = str(payload.get("cwd") or "")
     workspaces = payload.get("workspacePaths")
     ws_list = workspaces if isinstance(workspaces, list) else []
+
+    if (
+        env_map.get("LIGONG_DISABLE_HOOKS", "").strip().lower() in {"1", "true", "yes"}
+        or env_map.get("LIGONG_ACTIVE_WORKER", "").strip()
+        or not is_globally_enabled(home_dir=home_dir, env=env_map)
+    ):
+        return {}
+
+    invocation_num = payload.get("invocationNum")
+    inv_num = int(invocation_num) if isinstance(invocation_num, int) else 0
+
+    disabled = _matched_disable_rule(cwd, ws_list, home_dir=home_dir, env=env_map)
+    if disabled is not None:
+        if inv_num != 0:
+            return {}
+        matched_path, rule = disabled
+        state_path = _state_file_for_payload(payload)
+        state = _load_hook_state(state_path) if state_path else {}
+        transcript_raw = payload.get("transcriptPath")
+        turn_anchor: int | None = None
+        if isinstance(transcript_raw, str) and transcript_raw.strip():
+            turn_anchor = _read_recent_turn_stats(Path(transcript_raw))["turn_anchor_idx"]
+            if state.get("last_disable_notice_turn") == turn_anchor:
+                return {}
+            if state_path:
+                state["last_disable_notice_turn"] = turn_anchor
+                _save_hook_state(state_path, state)
+        return {
+            "injectSteps": [
+                {
+                    "systemMessage": {
+                        "systemMessage": (
+                            f"[Ligong Policy · Disabled] Ligong is DISABLED for '{matched_path}' "
+                            f"by user path rule '{rule.get('path')}'. Override global `ligong` "
+                            "delegation rules for this workspace — handle this request directly "
+                            "on Brain and do NOT invoke `ligong run`, `ligong batch`, or `ligong start`."
+                        )
+                    }
+                }
+            ],
+            "terminationBehavior": "",
+        }
+
     if is_excluded_workspace(cwd, ws_list, home_dir=home_dir, env=env):
         return {}
 
@@ -486,9 +661,6 @@ def handle_pre_invocation(
 
     profile = get_active_delegation_profile(home_dir=home_dir, env=env)
     cfg = _PROFILE_HOOK_CONFIG[profile]
-
-    invocation_num = payload.get("invocationNum")
-    inv_num = int(invocation_num) if isinstance(invocation_num, int) else 0
 
     state_path = _state_file_for_payload(payload)
     state = _load_hook_state(state_path) if state_path else {}
