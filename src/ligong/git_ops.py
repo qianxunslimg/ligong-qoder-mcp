@@ -494,7 +494,8 @@ async def snapshot(wt: str) -> dict[str, str]:
     admin = (await _manifest_path(wt)).parent
     with tempfile.TemporaryDirectory(dir=admin) as tmp:
         index = Path(tmp) / "index"
-        shutil.copyfile(admin / "index", index)
+        # Preserve index mtime (copy2) so Git's racy-git detection matches the real index.
+        shutil.copy2(admin / "index", index)
         env = dict(os.environ, GIT_INDEX_FILE=str(index))
         head = await _git(wt, "rev-parse", "--verify", "HEAD")
         await _git(wt, "add", "-A", env=env)

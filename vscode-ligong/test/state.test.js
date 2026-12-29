@@ -604,3 +604,45 @@ test("cleanAll worktree op always posts opDone and rejects empty task ids", asyn
   assert.equal(success.posted[0].ok, true);
   assert.match(success.posted[0].message, /已清理全部 1 个/);
 });
+
+test("mtime caches avoid redundant stats parsing and console includes setup/doctor controls", () => {
+  const { clearReadCaches, readStatsLedger } = require("../src/state");
+  clearReadCaches();
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ligong-cache-test-"));
+  const statsFile = path.join(tmp, "stats.jsonl");
+  const now = new Date("2026-12-29T12:00:00Z");
+  fs.writeFileSync(
+    statsFile,
+    `${JSON.stringify({ timestamp: now.getTime() / 1000, status: "completed", model: "Auto", turns_completed: 5, worker_tokens_est: 1200 })}\n`,
+    "utf8"
+  );
+
+  const first = readStatsLedger(statsFile, now);
+  const second = readStatsLedger(statsFile, now);
+  assert.strictEqual(first, second, "unchanged statsFile should hit mtime+size cache");
+  assert.equal(first.today.tasks, 1);
+
+  fs.appendFileSync(
+    statsFile,
+    `${JSON.stringify({ timestamp: now.getTime() / 1000, status: "completed", model: "Auto", turns_completed: 3, worker_tokens_est: 800 })}\n`,
+    "utf8"
+  );
+  const third = readStatsLedger(statsFile, now);
+  assert.notStrictEqual(first, third, "appending to statsFile must invalidate cache");
+  assert.equal(third.today.tasks, 2);
+
+  const html = buildStudioHtml("setup-nonce");
+  assert.match(html, /id="setupBanner"/);
+  assert.match(html, /id="copyAiInstallBtn"/);
+  assert.match(html, /id="setupWizardBtn"/);
+  assert.match(html, /id="runDoctorBtn"/);
+
+  const extSrc = fs.readFileSync(path.join(__dirname, "../src/extension.js"), "utf8");
+  assert.match(extSrc, /ligong\.setupWizard/);
+  assert.match(extSrc, /ligong\.runDoctor/);
+  assert.match(extSrc, /copyAiInstallPrompt/);
+  assert.doesNotMatch(extSrc, /createTerminal/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

@@ -270,6 +270,86 @@ def read_job_result(task_id: str, runs_dir: Path | None = None) -> dict[str, Any
         return None
 
 
+def _mark_job_crashed(job_dir: Path, meta: dict[str, Any], pid: int | None) -> dict[str, Any]:
+    """Persist a dead `running` job's meta.json as `crashed` without overwriting a late result.json."""
+    if (job_dir / "result.json").exists():
+        return meta
+    now = time.time()
+    updated = dict(meta)
+    updated["status"] = "crashed"
+    updated["finished_at"] = float(
+        meta.get("finished_at") or meta.get("last_event_ts") or meta.get("started_at") or now
+    )
+    if not updated.get("error"):
+        updated["error"] = (
+            f"Worker process (pid={pid}) exited unexpectedly before writing result.json."
+        )
+    try:
+        atomic_write_json(job_dir / "meta.json", updated)
+    except OSError:
+        pass
+    return updated
+
+
+def reconcile_zombie_jobs(
+    runs_dir: Path | None = None, *, limit: int = 200, apply: bool = True
+) -> list[str]:
+    """Self-heal dead `running` jobs whose PIDs exited before writing result.json."""
+    root = get_runs_dir(runs_dir)
+    if not root.is_dir():
+        return []
+    reconciled: list[str] = []
+    seen: set[str] = set()
+    active = root / ".active"
+
+    candidates: list[Path] = []
+    if active.is_dir():
+        try:
+            for marker in active.iterdir():
+                if not marker.is_symlink() and marker.is_file():
+                    candidates.append(root / marker.name)
+        except OSError:
+            pass
+    if limit > 0:
+        try:
+            candidates.extend(_recent_dirs(root, limit))
+        except OSError:
+            pass
+
+    for job_dir in candidates:
+        name = job_dir.name
+        if name in seen or name.startswith("."):
+            continue
+        seen.add(name)
+        marker = active / name
+        if not job_dir.is_dir() or job_dir.is_symlink():
+            if apply and marker.is_file() and not marker.is_symlink():
+                marker.unlink(missing_ok=True)
+            continue
+        if (job_dir / "result.json").exists():
+            if apply and marker.is_file() and not marker.is_symlink():
+                marker.unlink(missing_ok=True)
+            continue
+        meta = read_job_meta(name, root)
+        if not meta:
+            if apply and marker.is_file() and not marker.is_symlink():
+                marker.unlink(missing_ok=True)
+            continue
+        if meta.get("status") != "running":
+            if apply and marker.is_file() and not marker.is_symlink():
+                marker.unlink(missing_ok=True)
+            continue
+        pid = meta.get("worker_pid") or meta.get("pid")
+        if is_pid_alive(pid):
+            continue
+        if apply:
+            _mark_job_crashed(job_dir, meta, pid)
+            if marker.is_file() and not marker.is_symlink():
+                marker.unlink(missing_ok=True)
+        reconciled.append(name)
+    return reconciled
+
+
 def prune_stale_active_markers(runs_dir: Path | None = None) -> int:
     root = get_runs_dir(runs_dir)
     active = root / ".active"
@@ -288,15 +368,17 @@ def prune_stale_active_markers(runs_dir: Path | None = None) -> int:
             continue
         job_dir = root / marker.name
         meta = read_job_meta(marker.name, root)
-        stale = (
-            (job_dir / "result.json").exists()
-            or meta is None
-            or meta.get("status") != "running"
-        )
-        if not stale:
+        has_result = (job_dir / "result.json").exists()
+        dead_running = False
+        stale = has_result or meta is None or meta.get("status") != "running"
+        if not stale and meta is not None:
             pid = meta.get("worker_pid") or meta.get("pid")
-            stale = not is_pid_alive(pid)
+            if not is_pid_alive(pid):
+                stale = True
+                dead_running = True
         if stale:
+            if dead_running and meta is not None and job_dir.is_dir() and not job_dir.is_symlink():
+                _mark_job_crashed(job_dir, meta, meta.get("worker_pid") or meta.get("pid"))
             try:
                 marker.unlink()
             except OSError:
@@ -343,6 +425,7 @@ def inspect_job(task_id: str, runs_dir: Path | None = None) -> dict[str, Any]:
     alive = is_pid_alive(pid)
     status = meta.get("status", "running")
     if status == "running" and pid and not alive:
+        meta = _mark_job_crashed(job_dir, meta, pid)
         status = "crashed"
 
     started_at = float(meta.get("started_at") or now)
@@ -399,6 +482,7 @@ def list_jobs(limit: int = 20, runs_dir: Path | None = None) -> list[dict[str, A
         status = meta.get("status", "running")
         pid = meta.get("worker_pid") or meta.get("pid")
         if status == "running" and pid and not is_pid_alive(pid):
+            meta = _mark_job_crashed(child, meta, pid)
             status = "crashed"
         duration = meta.get("duration_seconds")
         if duration is None:
@@ -491,8 +575,17 @@ def stop_job(
     return {"ok": True, "task_id": task_id, "status": "stopping"}
 
 
-def prune_jobs(days: int, *, apply: bool = False, runs_dir: Path | None = None) -> dict[str, Any]:
-    """Expire only recognized files from completed runs, never source worktrees or the stats ledger."""
+_PRUNABLE_FAILED_STATUSES = frozenset({"failed", "timeout", "cancelled", "crashed"})
+
+
+def prune_jobs(
+    days: int,
+    *,
+    apply: bool = False,
+    include_failed: bool = False,
+    runs_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Expire only recognized files from finished runs, never source worktrees or the stats ledger."""
     if days < 1:
         raise ValueError("--days must be at least 1")
     cutoff = time.time() - days * 86400
@@ -506,12 +599,18 @@ def prune_jobs(days: int, *, apply: bool = False, runs_dir: Path | None = None) 
         "worker.log",
         "stop.request",
     }
+    allowed_statuses = (
+        {"completed", *_PRUNABLE_FAILED_STATUSES} if include_failed else {"completed"}
+    )
     selected = []
     for job in root.glob("q-????????"):
         if job.is_symlink() or not job.is_dir() or (root / ".active" / job.name).exists():
             continue
         meta = read_job_meta(job.name, root)
-        if not meta or meta.get("task_id") != job.name or meta.get("status") != "completed":
+        if not meta or meta.get("task_id") != job.name:
+            continue
+        status = str(meta.get("status") or "")
+        if status not in allowed_statuses:
             continue
         finished = meta.get("finished_at")
         if not isinstance(finished, (float, int)) or finished >= cutoff:
@@ -519,7 +618,10 @@ def prune_jobs(days: int, *, apply: bool = False, runs_dir: Path | None = None) 
         if meta.get("worktree_path") and Path(meta["worktree_path"]).exists():
             continue
         files = list(job.iterdir())
-        if not (job / "result.json").is_file() or any(
+        has_result = (job / "result.json").is_file()
+        if status == "completed" and not has_result:
+            continue
+        if any(
             f.name not in known or f.is_symlink() or not f.is_file() or f.stat().st_mtime >= cutoff
             for f in files
         ):
@@ -530,3 +632,24 @@ def prune_jobs(days: int, *, apply: bool = False, runs_dir: Path | None = None) 
                 path.unlink()
             job.rmdir()
     return {"ok": True, "dry_run": not apply, "count": len(selected), "task_ids": sorted(selected)}
+
+
+def gc_jobs(
+    days: int = 14,
+    *,
+    apply: bool = False,
+    include_failed: bool = True,
+    runs_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Reconcile zombie running jobs and preview/remove expired local run directories."""
+    reconciled = reconcile_zombie_jobs(runs_dir, limit=1000, apply=apply)
+    pruned = prune_jobs(days, apply=apply, include_failed=include_failed, runs_dir=runs_dir)
+    return {
+        "ok": True,
+        "dry_run": pruned["dry_run"],
+        "days": days,
+        "reconciled_zombies": reconciled,
+        "reconciled_count": len(reconciled),
+        "pruned_count": pruned["count"],
+        "task_ids": pruned["task_ids"],
+    }

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import inspect
 import json
 import os
 import shutil
@@ -22,6 +21,46 @@ from .backends import (
     resolve_backend_name,
 )
 from .backends.codex import resolve_codex_bin
+from .cli_admin import (
+    cmd_hook as _cmd_hook,
+)
+from .cli_admin import (
+    cmd_mode as _cmd_mode,
+)
+from .cli_admin import (
+    cmd_model as _cmd_model,
+)
+from .cli_admin import (
+    cmd_models as _cmd_models,
+)
+from .cli_admin import (
+    cmd_off as _cmd_off,
+)
+from .cli_admin import (
+    cmd_on as _cmd_on,
+)
+from .cli_admin import (
+    cmd_rules as _cmd_rules,
+)
+from .cli_admin import (
+    cmd_setup as _cmd_setup,
+)
+from .cli_admin import (
+    cmd_stats as _cmd_stats,
+)
+from .cli_output import (
+    DEFAULT_COMPACT_RESULT_CHARS,  # noqa: F401 - re-exported for tests
+    SUPPORTED_DIFF_MODES,
+)
+from .cli_output import (
+    compact_task_payload as _compact_task_payload,  # noqa: F401 - re-exported for tests
+)
+from .cli_output import (
+    print_json as _print_json,
+)
+from .cli_output import (
+    print_task_json as _print_task_json,
+)
 from .config import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_MAX_RUNTIME_SECONDS,
@@ -37,17 +76,11 @@ from .config import (
     _resolve_no_edit_turns,
     _resolve_qoder_bin,
     check_recursion_guard,
-    get_state_file_path,
     match_path_rule,
     qoder_version_warning,
-    read_path_rules,
-    remove_path_rule,
     trace_enabled,
-    upsert_path_rule,
 )
 from .git_ops import (
-    capture_repo_baseline,
-    get_git_toplevel,
     merge_worktree_branch,
     remove_worktree,
     resolve_managed_repo_dir,
@@ -58,6 +91,7 @@ from .jobs import (
     active_jobs,
     atomic_write_json,
     format_event_line,
+    gc_jobs,
     get_job_dir,
     inspect_job,
     is_pid_alive,
@@ -73,137 +107,15 @@ from .processes import process_token
 from .server import (
     _execute_task,
     _prepare_task_record,
-    list_qoder_models,
+    capture_batch_baselines,
     review_qoder_worktree,
 )
-from .setup import (
-    get_global_mode,
-    set_global_mode,
-    set_worker_preferences,
-    setup_brain,
-    setup_vscode_extension,
-)
+from .setup import get_global_mode
 from .stats import (
     format_offload_summary,
-    format_stats_report,
-    load_stats,
     read_antigravity_turn_tokens,
-    summarize_brain_transcripts,
-    summarize_codex_sessions,
-    summarize_ligong_stats,
 )
 from .tasks import build_pending_worktrees_hint
-
-_EMPTY_STR_DROP_KEYS = frozenset({"stderr", "git_status", "git_diff_stat", "git_diff"})
-_ZERO_NOISE_DROP_KEYS = frozenset({"idle_seconds", "preexisting_files_excluded"})
-_USAGE_ZERO_DROP_KEYS = frozenset(
-    {"reported_input_tokens", "reported_output_tokens", "context_usage_ratio", "duration_api_ms"}
-)
-
-
-def _print_json(data: Any) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
-
-
-DEFAULT_COMPACT_RESULT_CHARS = 16000
-
-
-def _compact_result_chars_limit() -> int:
-    raw = os.environ.get("LIGONG_MAX_RESULT_CHARS", "").strip()
-    if not raw:
-        return DEFAULT_COMPACT_RESULT_CHARS
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return DEFAULT_COMPACT_RESULT_CHARS
-
-
-def _compact_task_payload(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop null/empty noise fields from CLI stdout payloads without touching disk result.json."""
-    out: dict[str, Any] = {}
-    result_limit = _compact_result_chars_limit()
-    result_truncated = False
-    raw_result_file = data.get("result_file")
-    has_result_file = (
-        isinstance(raw_result_file, str)
-        and bool(raw_result_file)
-        and Path(raw_result_file).is_file()
-    )
-    for key, val in data.items():
-        if val is None:
-            continue
-        if key in _EMPTY_STR_DROP_KEYS and val == "":
-            continue
-        if key in _ZERO_NOISE_DROP_KEYS and not isinstance(val, bool) and val == 0:
-            continue
-        if key == "read_only" and val is False:
-            continue
-        if key == "result_file":
-            if has_result_file:
-                out[key] = val
-            continue
-        if key == "result" and result_limit > 0:
-            serialized: str | None = None
-            orig_len = 0
-            if isinstance(val, str):
-                orig_len = len(val)
-                if orig_len > result_limit:
-                    serialized = val
-            elif isinstance(val, (dict, list)):
-                try:
-                    encoded = json.dumps(val, ensure_ascii=False)
-                except (TypeError, ValueError):
-                    encoded = None
-                if encoded is not None and len(encoded) > result_limit:
-                    orig_len = len(encoded)
-                    serialized = encoded
-            if serialized is not None:
-                if has_result_file:
-                    location = f"full output ({orig_len} chars) saved in {raw_result_file}"
-                else:
-                    location = f"full output ({orig_len} chars) (not persisted to disk)"
-                out[key] = serialized[:result_limit] + (
-                    f"\n\n... [result truncated at {result_limit} chars; {location}]"
-                )
-                result_truncated = True
-                continue
-        if key == "usage" and isinstance(val, dict):
-            usage = {
-                uk: uv
-                for uk, uv in val.items()
-                if uv is not None
-                and not (uk in _USAGE_ZERO_DROP_KEYS and not isinstance(uv, bool) and uv == 0)
-            }
-            if usage:
-                out[key] = usage
-            continue
-        out[key] = val
-    if result_truncated:
-        out["result_truncated"] = True
-    if (
-        result_limit > 0
-        and isinstance(out.get("error"), str)
-        and len(out["error"]) > result_limit
-    ):
-        out["error"] = out["error"][:result_limit] + (
-            f"... [error truncated at {result_limit} chars]"
-        )
-    return out
-
-
-def _print_task_json(data: dict[str, Any], *, full_json: bool = False) -> None:
-    if full_json:
-        _print_json(data)
-        return
-    if "results" in data and isinstance(data["results"], list):
-        compact = dict(data)
-        compact["results"] = [
-            _compact_task_payload(item) if isinstance(item, dict) else item
-            for item in data["results"]
-        ]
-        print(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
-        return
-    print(json.dumps(_compact_task_payload(data), ensure_ascii=False, separators=(",", ":")))
 
 
 def _is_quiet(args: argparse.Namespace) -> bool:
@@ -284,7 +196,11 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         summary=args.summary,
         on_event=None if _is_quiet(args) else _stderr_event_printer,
     )
-    _print_task_json(record.to_full_dict(), full_json=bool(getattr(args, "full_json", False)))
+    _print_task_json(
+        record.to_full_dict(),
+        full_json=bool(getattr(args, "full_json", False)),
+        diff_mode=getattr(args, "diff_mode", None),
+    )
     return 0 if record.status == "completed" else 1
 
 
@@ -534,10 +450,12 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
 
     while True:
         _drain_events()
+        diff_mode = getattr(args, "diff_mode", None)
+        full_json = bool(getattr(args, "full_json", False))
         result = read_job_result(task_id)
         if result is not None:
             _drain_events()
-            _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
+            _print_task_json(result, full_json=full_json, diff_mode=diff_mode)
             return 0 if result.get("status") == "completed" else 1
 
         meta = read_job_meta(task_id)
@@ -549,11 +467,12 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
             _drain_events()
             result = read_job_result(task_id)
             if result is not None:
-                _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
+                _print_task_json(result, full_json=full_json, diff_mode=diff_mode)
                 return 0 if result.get("status") == "completed" else 1
             _print_task_json(
                 _meta_failure_payload(task_id, meta),
-                full_json=bool(getattr(args, "full_json", False)),
+                full_json=full_json,
+                diff_mode=diff_mode,
             )
             return 1
 
@@ -563,15 +482,15 @@ async def _cmd_wait(args: argparse.Namespace) -> int:
             # Re-check result.json once in case worker finished just before exiting
             result = read_job_result(task_id)
             if result is not None:
-                _print_task_json(result, full_json=bool(getattr(args, "full_json", False)))
+                _print_task_json(result, full_json=full_json, diff_mode=diff_mode)
                 return 0 if result.get("status") == "completed" else 1
             info = inspect_job(task_id)
-            _print_task_json(info, full_json=bool(getattr(args, "full_json", False)))
+            _print_task_json(info, full_json=full_json, diff_mode=diff_mode)
             return 1
 
         if wait_seconds > 0 and (time.monotonic() - start) >= wait_seconds:
             info = inspect_job(task_id)
-            _print_task_json(info, full_json=bool(getattr(args, "full_json", False)))
+            _print_task_json(info, full_json=full_json, diff_mode=diff_mode)
             return 0
 
         await asyncio.sleep(poll_interval)
@@ -681,7 +600,24 @@ async def _cmd_jobs(args: argparse.Namespace) -> int:
 
 
 async def _cmd_prune(args: argparse.Namespace) -> int:
-    _print_json(prune_jobs(args.days, apply=args.apply))
+    _print_json(
+        prune_jobs(
+            args.days,
+            apply=args.apply,
+            include_failed=bool(getattr(args, "include_failed", False)),
+        )
+    )
+    return 0
+
+
+async def _cmd_gc(args: argparse.Namespace) -> int:
+    _print_json(
+        gc_jobs(
+            days=args.days,
+            apply=args.apply,
+            include_failed=not bool(getattr(args, "completed_only", False)),
+        )
+    )
     return 0
 
 
@@ -788,38 +724,12 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
     limit = int(args.concurrency)
     sem = asyncio.Semaphore(limit) if limit > 0 else asyncio.Semaphore(len(items))
 
-    item_roots: dict[int, str] = {}
-    baselines: dict[str, dict[str, Any]] = {}
-    baseline_errors: dict[str, str] = {}
-    for idx, item in enumerate(items):
-        if not isinstance(item, dict):
-            continue
-        if not str(item.get("prompt") or "").strip():
-            continue
-        if not bool(item.get("use_worktree", not args.no_worktree)):
-            continue
-        if args.read_only or bool(item.get("read_only")):
-            continue
-        task_cwd = str(item.get("cwd") or args.cwd)
-        try:
-            cwd_path = await asyncio.to_thread(
-                lambda path=task_cwd: Path(path).expanduser().resolve()
-            )
-            if not await asyncio.to_thread(cwd_path.is_dir):
-                continue
-            root = await get_git_toplevel(str(cwd_path))
-        except Exception:  # noqa: BLE001 - item preparation reports the real error
-            root = None
-        if not root:
-            continue
-        canonical = str(Path(root).resolve())
-        item_roots[idx] = canonical
-        if canonical in baselines or canonical in baseline_errors:
-            continue
-        try:
-            baselines[canonical] = await capture_repo_baseline(canonical)
-        except Exception as exc:  # noqa: BLE001 - surface at the item level
-            baseline_errors[canonical] = str(exc)
+    item_roots, baselines, baseline_errors = await capture_batch_baselines(
+        items,
+        args.cwd,
+        default_use_worktree=not args.no_worktree,
+        force_read_only=bool(args.read_only),
+    )
     args._worktree_item_roots = item_roots
     args._worktree_baselines = baselines
     args._worktree_baseline_errors = baseline_errors
@@ -886,6 +796,7 @@ async def _cmd_batch(args: argparse.Namespace) -> int:
     _print_task_json(
         batch_payload,
         full_json=bool(getattr(args, "full_json", False)),
+        diff_mode=getattr(args, "diff_mode", None),
     )
     return 0 if all_ok else 1
 
@@ -982,12 +893,6 @@ async def _cmd_clean(args: argparse.Namespace) -> int:
         force=args.force,
         task_id=task_id,
     )
-    _print_json(res)
-    return 0 if res.get("ok") else 1
-
-
-async def _cmd_models(_args: argparse.Namespace) -> int:
-    res = await list_qoder_models()
     _print_json(res)
     return 0 if res.get("ok") else 1
 
@@ -1106,154 +1011,6 @@ async def _cmd_doctor(_args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-async def _cmd_stats(args: argparse.Namespace) -> int:
-    stats_file = Path(args.stats_file) if args.stats_file else None
-    entries = load_stats(days=args.days, stats_file=stats_file)
-    ligong_summary = summarize_ligong_stats(entries)
-
-    brain = args.brain
-    if getattr(args, "no_brain", False):
-        brain = "none"
-
-    brain_summary = None
-    codex_summary = None
-    if brain in ("all", "antigravity"):
-        brain_summary = summarize_brain_transcripts(days=args.days)
-    if brain in ("all", "codex"):
-        codex_summary = summarize_codex_sessions(days=args.days)
-
-    if args.json:
-        data: dict[str, Any] = {"ligong": ligong_summary}
-        if brain_summary is not None:
-            data["brain"] = brain_summary
-        if codex_summary is not None:
-            data["codex"] = codex_summary
-        _print_json(data)
-    else:
-        print(format_stats_report(ligong_summary, brain_summary, codex_summary))
-    return 0
-
-
-async def _cmd_rules(args: argparse.Namespace) -> int:
-    action = getattr(args, "rules_action", None) or "list"
-    state_file = get_state_file_path()
-    if action == "add":
-        rules = upsert_path_rule(args.path, args.action)
-    elif action == "remove":
-        _removed, rules = remove_path_rule(args.path)
-    else:
-        rules = read_path_rules()
-    _print_json({"ok": True, "state_file": str(state_file), "path_rules": rules})
-    return 0
-
-
-def _callable_accepts_kwarg(func: Any, name: str) -> bool:
-    try:
-        return name in inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-
-
-async def _cmd_setup(args: argparse.Namespace) -> int:
-    dev = bool(getattr(args, "dev", False))
-    vscode_accepts_dev = _callable_accepts_kwarg(setup_vscode_extension, "dev")
-    brain_accepts_dev = _callable_accepts_kwarg(setup_brain, "dev")
-    try:
-        if args.brain == "vscode" and vscode_accepts_dev and not brain_accepts_dev:
-            result = setup_vscode_extension(dry_run=args.dry_run, dev=dev)
-        elif vscode_accepts_dev and brain_accepts_dev:
-            result = setup_brain(
-                args.brain,
-                with_mcp=args.with_mcp,
-                with_hooks=not getattr(args, "no_hooks", False),
-                dry_run=args.dry_run,
-                dev=dev,
-            )
-        else:
-            result = setup_brain(
-                args.brain,
-                with_mcp=args.with_mcp,
-                with_hooks=not getattr(args, "no_hooks", False),
-                dry_run=args.dry_run,
-            )
-    except ValueError as exc:
-        _print_json({"ok": False, "error": str(exc)})
-        return 2
-    _print_json(result)
-    return 0 if result.get("ok") else 1
-
-
-async def _cmd_hook(_args: argparse.Namespace) -> int:
-    return run_stdio_hook()
-
-
-async def _cmd_on(args: argparse.Namespace) -> int:
-    res = set_global_mode(True, dry_run=args.dry_run)
-    _print_json(res)
-    return 0
-
-
-async def _cmd_off(args: argparse.Namespace) -> int:
-    res = set_global_mode(False, dry_run=args.dry_run)
-    _print_json(res)
-    return 0
-
-
-async def _cmd_mode(args: argparse.Namespace) -> int:
-    target = getattr(args, "target", None)
-    if target is None or target == "status":
-        _print_json(get_global_mode())
-        return 0
-    if target == "toggle":
-        current = get_global_mode()["enabled"]
-        _print_json(set_global_mode(not current, dry_run=args.dry_run))
-        return 0
-    if target in ("heavy", "balanced", "eco"):
-        _print_json(set_global_mode(True, profile=target, dry_run=args.dry_run))
-        return 0
-    _print_json(set_global_mode(target == "on", dry_run=args.dry_run))
-    return 0
-
-
-async def _cmd_model(args: argparse.Namespace) -> int:
-    has_mutation = bool(
-        (args.model and args.model.strip())
-        or (args.backend and args.backend.strip())
-        or (args.effort and args.effort.strip())
-        or args.reset
-    )
-    if not has_mutation:
-        default_backend = resolve_backend_name(None)
-        backend_impl = get_backend(default_backend)
-        qoder_impl = get_backend("qoder")
-        codex_impl = get_backend("codex")
-        state = get_global_mode()
-        _print_json(
-            {
-                "ok": True,
-                "default_backend": default_backend,
-                "default_model": backend_impl.resolve_model(None),
-                "default_reasoning_effort": backend_impl.resolve_reasoning_effort(None),
-                "qoder_model": qoder_impl.resolve_model(None),
-                "qoder_effort": qoder_impl.resolve_reasoning_effort(None),
-                "codex_model": codex_impl.resolve_model(None),
-                "codex_effort": codex_impl.resolve_reasoning_effort(None),
-                "state_file": state["state_file"],
-            }
-        )
-        return 0
-
-    res = set_worker_preferences(
-        backend=args.backend,
-        model=args.model,
-        reasoning_effort=args.effort,
-        reset=args.reset,
-        dry_run=args.dry_run,
-    )
-    _print_json(res)
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ligong",
@@ -1325,7 +1082,16 @@ def build_parser() -> argparse.ArgumentParser:
                 f"with zero file edits (default: {DEFAULT_NO_EDIT_SPIN_TURNS}, 0 = disabled; ignored for --read-only)."
             ),
         )
-        p.add_argument("--max-diff-chars", type=int, default=25000, help="Max git diff chars in output (default: 25000).")
+        p.add_argument("--max-diff-chars", type=int, default=25000, help="Max git diff chars saved to result.json (default: 25000).")
+        p.add_argument(
+            "--diff-mode",
+            choices=list(SUPPORTED_DIFF_MODES),
+            default=None,
+            help=(
+                "Stdout git_diff detail level (default: auto = compact for single runs, stat-only for multi-item batch; "
+                "disk result.json always keeps the full diff)."
+            ),
+        )
         p.add_argument("-q", "--quiet", action="store_true", help="Suppress live 1-line progress heartbeats on stderr.")
         p.add_argument(
             "--full-json",
@@ -1367,6 +1133,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_wait.add_argument("-q", "--quiet", action="store_true", help="Suppress live progress lines on stderr while waiting.")
     p_wait.add_argument("--full-json", action="store_true", help="Emit full indented JSON including null/empty fields.")
+    p_wait.add_argument(
+        "--diff-mode",
+        choices=list(SUPPORTED_DIFF_MODES),
+        default=None,
+        help="Stdout git_diff detail level (auto/stat/compact/full).",
+    )
     p_wait.add_argument("--poll-interval", type=float, default=0.5, help=argparse.SUPPRESS)
 
     p_watch = sub.add_parser(
@@ -1383,6 +1155,23 @@ def build_parser() -> argparse.ArgumentParser:
     prune = sub.add_parser("prune", help="Preview or remove old, completed local job records.")
     prune.add_argument("--days", type=int, required=True, help="Minimum age in days (at least 1).")
     prune.add_argument("--apply", action="store_true", help="Delete the listed records. Default is a preview.")
+    prune.add_argument(
+        "--include-failed",
+        action="store_true",
+        help="Also prune expired failed/timeout/cancelled/crashed job directories.",
+    )
+
+    p_gc = sub.add_parser(
+        "gc",
+        help="Reconcile zombie running jobs and prune expired local run logs (preserves stats.jsonl and active worktrees).",
+    )
+    p_gc.add_argument("--days", type=int, default=14, help="Minimum age in days to expire run logs (default: 14).")
+    p_gc.add_argument("--apply", action="store_true", help="Apply reconciliation and deletions (default is a dry-run preview).")
+    p_gc.add_argument(
+        "--completed-only",
+        action="store_true",
+        help="Only prune completed runs (keep expired failed/crashed logs).",
+    )
 
     p_stop = sub.add_parser("stop", help="Gracefully stop a running detached job (SIGINT -> SIGTERM -> SIGKILL).")
     p_stop.add_argument("task_id", help="Job task_id to stop.")
@@ -1562,6 +1351,7 @@ def main(argv: list[str] | None = None) -> None:
         "watch": _cmd_watch,
         "jobs": _cmd_jobs,
         "prune": _cmd_prune,
+        "gc": _cmd_gc,
         "stop": _cmd_stop,
         "_worker": _cmd_worker,
         "_hook": _cmd_hook,

@@ -192,6 +192,7 @@ def build_vsix(out_path: Path | None = None) -> Path:
         EXT_DIR / "src" / "extension.js",
         EXT_DIR / "src" / "state.js",
         EXT_DIR / "src" / "studioHtml.js",
+        EXT_DIR / "src" / "studioStyles.js",
     ]
 
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zf:

@@ -414,7 +414,28 @@ function finalizeBucket(bucket) {
   };
 }
 
+let _statsCache = null;
+let _runsIndexCache = null;
+
+function clearReadCaches() {
+  _statsCache = null;
+  _runsIndexCache = null;
+}
+
 function readStatsLedger(statsFile, nowDate) {
+  const todayKey = localDateKey(nowDate);
+  const hourBucket = Math.floor(nowDate.getTime() / 3600000);
+  let statsStat = null;
+  try {
+    statsStat = fs.statSync(statsFile);
+  } catch {
+    statsStat = null;
+  }
+  const cacheKey = `${statsFile}|${todayKey}|${hourBucket}|${statsStat ? `${statsStat.mtimeMs}:${statsStat.size}` : "missing"}`;
+  if (_statsCache && _statsCache.key === cacheKey) {
+    return _statsCache.value;
+  }
+
   const todayRaw = makeBucket();
   const days7Raw = makeBucket();
   const days30Raw = makeBucket();
@@ -432,12 +453,11 @@ function readStatsLedger(statsFile, nowDate) {
     bucketMap.set(key, item);
   }
 
-  const todayKey = localDateKey(nowDate);
   const nowSec = nowDate.getTime() / 1000;
   const cutoff7 = nowSec - 7 * 86400;
   const cutoff30 = nowSec - 30 * 86400;
 
-  if (fs.existsSync(statsFile)) {
+  if (statsStat) {
     try {
       const raw = fs.readFileSync(statsFile, "utf8");
       for (const line of raw.split("\n")) {
@@ -481,13 +501,15 @@ function readStatsLedger(statsFile, nowDate) {
     }
   }
 
-  return {
+  const value = {
     today: finalizeBucket(todayRaw),
     days7: finalizeBucket(days7Raw),
     days30: finalizeBucket(days30Raw),
     allTime: finalizeBucket(allTimeRaw),
     daily7: dailyBuckets,
   };
+  _statsCache = { key: cacheKey, value };
+  return value;
 }
 
 function readJobLiveEvents(runsDir, taskId, maxEvents = 80) {
@@ -595,20 +617,45 @@ function readSnapshot(opts = {}) {
   const recentJobs = [];
   if (fs.existsSync(runsDir)) {
     try {
-      const candidates = [];
-      for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
-        if (entry.name.startsWith(".") || !entry.isDirectory() || seenIds.has(entry.name)) continue;
-        if (!TASK_ID_RE.test(entry.name)) continue;
-        const jobDir = path.join(runsDir, entry.name);
-        try {
-          const st = fs.statSync(jobDir);
-          candidates.push({ name: entry.name, jobDir, mtimeMs: st.mtimeMs });
-        } catch {
-          // ignore
+      const limit = opts.recentLimit || 8;
+      const dirStat = fs.statSync(runsDir);
+      const dirKey = `${runsDir}|${dirStat.mtimeMs}:${dirStat.ctimeMs}`;
+      let indexed;
+      if (_runsIndexCache && _runsIndexCache.key === dirKey) {
+        // Refresh only the hottest recent entries so newly finished runs re-sort accurately
+        // without re-statting hundreds of historical run directories on every poll.
+        const refreshCount = Math.max(24, limit * 3);
+        const head = [];
+        for (const item of _runsIndexCache.entries.slice(0, refreshCount)) {
+          try {
+            const st = fs.statSync(item.jobDir);
+            head.push({ name: item.name, jobDir: item.jobDir, mtimeMs: st.mtimeMs });
+          } catch {
+            // directory removed
+          }
         }
+        head.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        indexed = head.concat(_runsIndexCache.entries.slice(refreshCount));
+        _runsIndexCache = { key: dirKey, entries: indexed };
+      } else {
+        indexed = [];
+        for (const entry of fs.readdirSync(runsDir, { withFileTypes: true })) {
+          if (entry.name.startsWith(".") || !entry.isDirectory()) continue;
+          if (!TASK_ID_RE.test(entry.name)) continue;
+          const jobDir = path.join(runsDir, entry.name);
+          try {
+            const st = fs.statSync(jobDir);
+            indexed.push({ name: entry.name, jobDir, mtimeMs: st.mtimeMs });
+          } catch {
+            // ignore
+          }
+        }
+        indexed.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        _runsIndexCache = { key: dirKey, entries: indexed };
       }
-      candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const item of candidates.slice(0, opts.recentLimit || 8)) {
+
+      const candidates = indexed.filter((item) => !seenIds.has(item.name));
+      for (const item of candidates.slice(0, limit)) {
         const meta = readJsonSafe(path.join(item.jobDir, "meta.json"));
         const result = readJsonSafe(path.join(item.jobDir, "result.json"));
         if (!meta && !result) continue;
@@ -864,6 +911,7 @@ module.exports = {
   EFFORT_OPTIONS,
   QODER_MODEL_PRESETS,
   cleanActivity,
+  clearReadCaches,
   computeTooltipSignature,
   deriveTaskSummary,
   readPromptFallback,

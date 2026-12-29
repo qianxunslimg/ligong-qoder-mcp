@@ -63,10 +63,10 @@ flowchart LR
     REV -->|"放弃"| CL["🧹 ligong clean --force"]
 ```
 
-- **干净隔离**：写任务进独立 Git worktree（合并冲突自动回滚），只读审查进 Linux `bwrap` 只读沙箱。
-- **不撑爆主脑**：续修只回传本轮增量 Diff，超长只读结果自动截断并保留磁盘全文。
-- **不会跑飞**：内置活性看门狗、零改动防空转止损与最大步数上限；失败原因直达终端与控制台。
-- **零轮询并发**：`ligong batch` 一次性拉起所有独立任务，全部完结才唤醒主模型验收。
+- **干净隔离 & 零多余提交**：写任务进独立 Git worktree（新建 worktree 自动继承主仓未提交改动，且不影响主仓暂存区）；`ligong merge` 默认直接落盘到主仓工作区（**0 条垃圾 commit**，显式传 `-m` 才提交）；零改动空 worktree 自动清理；只读审查进 Linux `bwrap` 沙箱。
+- **不撑爆主脑**：续修只回传本轮增量 Diff；多路 `ligong batch` 终端默认仅吐 `git_diff_stat`（完整 Diff 落盘 `result.json`，按需 `ligong review` 展开），超长只读结果自动截断并保留全文。
+- **不会跑飞**：内置活性看门狗、零改动防空转止损、最大步数上限与僵尸任务自愈（`ligong gc`）；失败原因直达终端与控制台。
+- **零轮询并发**：`ligong batch` 共享同一仓库基线并一次性拉起所有独立任务，全部完结才唤醒主模型验收。
 
 ---
 
@@ -75,23 +75,34 @@ flowchart LR
 
 需要 Python `>= 3.10`、[`uv`](https://docs.astral.sh/uv/) 及已登录的 `qodercli`（或 `codex`）；`--read-only` 另需 Linux + `bwrap`。
 
+### 方式一：发给 AI 一键安装（推荐）
+
+直接复制下面这句话发给你的 **Antigravity / Codex / Claude Code / Cursor**，让 AI 自动装好并验收：
+
+```text
+请参考 https://github.com/qianxunslimg/ligong-qoder-mcp 为我安装并配置 Ligong：
+1. 用 `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` 安装 `ligong` CLI（若无 uv 可用 pipx 或 git clone + venv）。
+2. 按我当前使用的主脑执行对应的 `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude`，并顺手安装 VS Code 控制台插件。
+3. 运行 `ligong doctor` 验收并向我汇报结果。
+```
+
+### 方式二：手动 3 步安装
+
 ```bash
-# 1. 安装 CLI 并自检
-git clone git@github.com:qianxunslimg/ligong-qoder-mcp.git
-cd ligong-qoder-mcp && uv sync
-ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong
+# 1. 安装 CLI 并自检（或 git clone 后 uv sync && ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong）
+uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git
 ligong doctor
 
 # 2. 接入你的主脑与编辑器（任选，仅更新标记块，不碰原有配置）
 ligong setup antigravity      # Gemini / Antigravity（规则 + Skill + Hook）
 ligong setup codex            # Codex（加 --with-mcp 可同步配 MCP）
 ligong setup claude           # Claude Code
-ligong setup vscode           # 安装 VS Code / Cursor 侧边栏控制台（开发用 --dev 软链）
+ligong setup vscode           # 克隆源码时可直接安装 VS Code / Cursor 控制台（开发用 --dev）
 
 # 3. 派第一单并验收落地
-ligong run --cwd /path/to/repo --worktree-name feat-auth \
+ligong run --cwd /path/to/repo --worktree-name feat-auth --summary "实现 JWT 校验并补单测" \
   "在 src/auth.py 实现 JWT 校验并补齐单测，运行 pytest -q"
-ligong merge <task_id>        # 满意：提交、合并回主分支并清理 worktree
+ligong merge <task_id>        # 满意：把改动落盘到主仓工作区（0 commit，加 -m 才提交）并清理 worktree
 ligong clean <task_id> --force  # 放弃：删掉 worktree 与临时分支
 ```
 
@@ -141,9 +152,9 @@ ligong start --cwd /repo --worktree-name big-task -f /tmp/spec.md
 ligong watch                          # 实时查看思考与工具流
 ligong wait <task_id>                 # 等待完成并输出 JSON
 ligong stop <task_id> [--force]       # 优雅停止任务
-ligong review <task_id>               # 人工改动或中断后本地刷新 Diff 快照
+ligong review <task_id>               # 本地刷新并查看完整 Diff 快照
 ligong stats --days 7                 # 查看 7 日省额、按模型与按仓库统计
-ligong prune --days 30 [--apply]      # 清理 30 天前历史记录
+ligong gc [--days 14] [--apply]       # 自愈僵尸任务并清理超期运行日志（保留统计账本）
 ```
 
 <details>
@@ -177,6 +188,7 @@ ligong prune --days 30 [--apply]      # 清理 30 天前历史记录
 | `LIGONG_IDLE_TIMEOUT` / `LIGONG_MAX_RUNTIME` | `300` / `3600` | 活性看门狗 / 总时长上限（秒，`0` 不限） |
 | `LIGONG_MAX_TURNS` / `LIGONG_NO_EDIT_TURNS` | `240` / `160` | 最大步数 / 写任务零改动止损步数（`0` 关闭） |
 | `LIGONG_MAX_RESULT_CHARS` | `16000` | CLI 精简输出截断上限（不影响磁盘 `result.json`） |
+| `LIGONG_DIFF_MODE` / `LIGONG_COMPACT_DIFF_CHARS` | `auto` / `8000` | 终端 Diff 详细度（`auto`/`stat`/`compact`/`full`）与截断上限 |
 | `LIGONG_DISABLE_HOOKS` / `LIGONG_QUIET` | `0` / `0` | 临时停用 Hook / 关闭 stderr 实时进度 |
 
 </details>

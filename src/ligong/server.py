@@ -630,6 +630,49 @@ async def start_qoder_task(
     return record.to_summary()
 
 
+async def capture_batch_baselines(
+    items: list[Any],
+    default_cwd: str,
+    *,
+    default_use_worktree: bool = True,
+    force_read_only: bool = False,
+) -> tuple[dict[int, str], dict[str, dict[str, Any]], dict[str, str]]:
+    """Capture one immutable (H, B, S, target) baseline per unique target repo before spawning batch shards."""
+    item_roots: dict[int, str] = {}
+    baselines: dict[str, dict[str, Any]] = {}
+    baseline_errors: dict[str, str] = {}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        if not str(item.get("prompt") or "").strip():
+            continue
+        if not bool(item.get("use_worktree", default_use_worktree)):
+            continue
+        if force_read_only or bool(item.get("read_only")):
+            continue
+        task_cwd = str(item.get("cwd") or default_cwd)
+        try:
+            cwd_path = await asyncio.to_thread(
+                lambda path=task_cwd: Path(path).expanduser().resolve()
+            )
+            if not await asyncio.to_thread(cwd_path.is_dir):
+                continue
+            root = await _get_git_toplevel(str(cwd_path))
+        except Exception:  # noqa: BLE001 - item preparation reports the real error
+            root = None
+        if not root:
+            continue
+        canonical = str(Path(root).resolve())
+        item_roots[idx] = canonical
+        if canonical in baselines or canonical in baseline_errors:
+            continue
+        try:
+            baselines[canonical] = await capture_repo_baseline(canonical)
+        except Exception as exc:  # noqa: BLE001 - surface at the item level
+            baseline_errors[canonical] = str(exc)
+    return item_roots, baselines, baseline_errors
+
+
 async def run_qoder_batch(
     tasks: list[dict[str, Any]],
     cwd: str,
@@ -652,20 +695,22 @@ async def run_qoder_batch(
     if not isinstance(tasks, list) or not tasks:
         return {"ok": False, "status": "error", "error": "tasks must be a non-empty list"}
 
-    baselines: dict[str, dict[str, Any]] = {}
-    baseline_errors: dict[str, str] = {}
-    prepared: list[dict[str, Any]] = []
-    for idx, item in enumerate(tasks):
+    baseline_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
+
+    async def _shared_baseline(canonical: str) -> dict[str, Any]:
+        task = baseline_tasks.get(canonical)
+        if task is None:
+            task = asyncio.create_task(capture_repo_baseline(canonical))
+            baseline_tasks[canonical] = task
+        return await task
+
+    async def _prepare_one(idx: int, item: Any) -> dict[str, Any]:
         if not isinstance(item, dict):
-            prepared.append(
-                {"name": f"task-{idx + 1}", "record": None, "error": "task item must be an object"}
-            )
-            continue
+            return {"name": f"task-{idx + 1}", "record": None, "error": "task item must be an object"}
         name = str(item.get("name") or item.get("worktree_name") or f"task-{idx + 1}")
         prompt = str(item.get("prompt") or "").strip()
         if not prompt:
-            prepared.append({"name": name, "record": None, "error": "Empty prompt in batch item"})
-            continue
+            return {"name": name, "record": None, "error": "Empty prompt in batch item"}
         task_cwd = str(item.get("cwd") or cwd)
         use_wt = bool(item.get("use_worktree", True))
         wt_name = item.get("worktree_name")
@@ -694,15 +739,7 @@ async def run_qoder_batch(
                     root = await _get_git_toplevel(str(cwd_path))
                     if root:
                         canonical = str(Path(root).resolve())
-                        if canonical in baseline_errors:
-                            raise ValueError(baseline_errors[canonical])
-                        if canonical not in baselines:
-                            try:
-                                baselines[canonical] = await capture_repo_baseline(canonical)
-                            except Exception as exc:
-                                baseline_errors[canonical] = str(exc)
-                                raise ValueError(str(exc)) from exc
-                        baseline = baselines.get(canonical)
+                        baseline = await _shared_baseline(canonical)
             record = await _prepare_task_record(
                 prompt,
                 task_cwd,
@@ -718,21 +755,47 @@ async def run_qoder_batch(
                 baseline=baseline,
             )
         except Exception as exc:  # noqa: BLE001 - surface per-item failure without aborting the batch
-            prepared.append({"name": name, "record": None, "error": str(exc)})
-            continue
+            return {"name": name, "record": None, "error": str(exc)}
         record.is_batch = True
         record.label = name
-        prepared.append(
-            {
-                "name": name,
-                "record": record,
-                "reasoning_effort": rec_effort,
-                "permission_mode": rec_permission_mode,
-                "timeout_seconds": rec_timeout,
-                "idle_timeout_seconds": rec_idle_timeout,
-                "max_diff_chars": rec_max_diff,
-            }
+        return {
+            "name": name,
+            "record": record,
+            "reasoning_effort": rec_effort,
+            "permission_mode": rec_permission_mode,
+            "timeout_seconds": rec_timeout,
+            "idle_timeout_seconds": rec_idle_timeout,
+            "max_diff_chars": rec_max_diff,
+        }
+
+    prepared_by_idx: dict[int, dict[str, Any]] = {}
+    fast_indices: list[int] = []
+    worktree_indices: list[int] = []
+    for idx, item in enumerate(tasks):
+        if (
+            isinstance(item, dict)
+            and bool(item.get("use_worktree", True))
+            and not (read_only or bool(item.get("read_only")))
+        ):
+            worktree_indices.append(idx)
+        else:
+            fast_indices.append(idx)
+
+    if fast_indices:
+        fast_entries = await asyncio.gather(
+            *[_prepare_one(idx, tasks[idx]) for idx in fast_indices]
         )
+        for idx, entry in zip(fast_indices, fast_entries):
+            prepared_by_idx[idx] = entry
+
+    if worktree_indices:
+        wt_entries = await asyncio.gather(
+            *[_prepare_one(idx, tasks[idx]) for idx in worktree_indices]
+        )
+        for idx, entry in zip(worktree_indices, wt_entries):
+            prepared_by_idx[idx] = entry
+
+    prepared = [prepared_by_idx[idx] for idx in range(len(tasks))]
 
     sem = asyncio.Semaphore(concurrency) if concurrency > 0 else asyncio.Semaphore(max(1, len(prepared)))
 

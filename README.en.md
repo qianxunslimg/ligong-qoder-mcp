@@ -63,10 +63,10 @@ flowchart LR
     REV -->|"Discard"| CL["🧹 ligong clean --force"]
 ```
 
-- **Clean isolation**: writes land in isolated Git worktrees (auto-aborting on merge conflicts); read-only audits run inside a Linux `bwrap` sandbox.
-- **Lean Brain context**: follow-up runs return only that turn's incremental diff, and oversized read-only outputs are bounded in stdout while kept intact on disk.
-- **Built-in guardrails**: activity watchdog, zero-edit anti-spin stop-loss, hard turn cap, and direct error surfacing in both CLI and console.
-- **Zero-polling parallelism**: `ligong batch` launches all independent tasks at once and wakes the Brain once when everything finishes.
+- **Clean isolation & zero surprise commits**: writes run in isolated Git worktrees (automatically inheriting uncommitted working-tree edits via a synthetic worktree baseline without touching main history); `ligong merge` lands directly into your working tree with **0 commits by default** (pass `-m` only when you want a commit); empty no-op worktrees auto-clean; read-only audits run inside a Linux `bwrap` sandbox.
+- **Lean Brain context**: follow-ups return only that turn's incremental diff; multi-shard `ligong batch` prints `git_diff_stat` by default (full diff stays in `result.json` and `ligong review`), and oversized read-only outputs are bounded in stdout.
+- **Built-in guardrails**: activity watchdog, zero-edit anti-spin stop-loss, hard turn cap, zombie task self-healing (`ligong gc`), and direct error surfacing in CLI and console.
+- **Zero-polling parallelism**: `ligong batch` shares one immutable repo baseline per batch, runs all independent tasks at once, and wakes the Brain once when everything finishes.
 
 ---
 
@@ -75,23 +75,34 @@ flowchart LR
 
 Requires Python `>= 3.10`, [`uv`](https://docs.astral.sh/uv/), and a logged-in `qodercli` (or `codex`); `--read-only` also needs Linux + `bwrap`.
 
+### Option 1: Let Your AI Install It (Recommended)
+
+Paste this prompt into **Antigravity / Codex / Claude Code / Cursor** and let your AI handle installation and verification:
+
+```text
+Please install and configure Ligong based on https://github.com/qianxunslimg/ligong-qoder-mcp:
+1. Install the `ligong` CLI via `uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git` (or pipx / git clone + venv if uv is unavailable).
+2. Run the matching `ligong setup antigravity` / `ligong setup codex` / `ligong setup claude` for my primary agent, and install the VS Code console extension if applicable.
+3. Run `ligong doctor` to verify the environment and report back.
+```
+
+### Option 2: Manual 3-Step Setup
+
 ```bash
-# 1. Install CLI & verify setup
-git clone git@github.com:qianxunslimg/ligong-qoder-mcp.git
-cd ligong-qoder-mcp && uv sync
-ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong
+# 1. Install CLI & verify setup (or git clone && uv sync && ln -sf "$PWD/.venv/bin/ligong" ~/.local/bin/ligong)
+uv tool install git+https://github.com/qianxunslimg/ligong-qoder-mcp.git
 ligong doctor
 
 # 2. Wire up your Brain & editor (pick any; updates only marked blocks)
 ligong setup antigravity      # Gemini / Antigravity (rules + skill + hooks)
 ligong setup codex            # Codex (add --with-mcp to also configure MCP)
 ligong setup claude           # Claude Code
-ligong setup vscode           # Install VS Code / Cursor sidebar console (--dev for symlink)
+ligong setup vscode           # From a source checkout: install VS Code / Cursor console (--dev for symlink)
 
 # 3. Run & land your first task
-ligong run --cwd /path/to/repo --worktree-name feat-auth \
+ligong run --cwd /path/to/repo --worktree-name feat-auth --summary "Implement JWT auth & tests" \
   "Implement JWT verification in src/auth.py, add unit tests, and run pytest -q"
-ligong merge <task_id>        # Approve: commit, merge into main, clean worktree
+ligong merge <task_id>        # Approve: apply cleanly to working tree (0 commits; pass -m to commit) & clean worktree
 ligong clean <task_id> --force  # Discard: remove worktree and temporary branch
 ```
 
@@ -141,9 +152,9 @@ ligong start --cwd /repo --worktree-name big-task -f /tmp/spec.md
 ligong watch                          # Tail live thinking & tool activity
 ligong wait <task_id>                 # Wait for completion and print JSON
 ligong stop <task_id> [--force]       # Gracefully stop a running job
-ligong review <task_id>               # Refresh diff snapshot after manual edits
+ligong review <task_id>               # Refresh and view full diff snapshot locally
 ligong stats --days 7                 # 7-day savings, per-model & per-repo stats
-ligong prune --days 30 [--apply]      # Remove completed records older than 30 days
+ligong gc [--days 14] [--apply]       # Self-heal zombie runs & expire old logs (keeps stats ledger)
 ```
 
 <details>
@@ -177,6 +188,7 @@ Exposes 11 tools: `dispatch_to_qoder`, `run_qoder_batch`, `start_qoder_task`, `g
 | `LIGONG_IDLE_TIMEOUT` / `LIGONG_MAX_RUNTIME` | `300` / `3600` | Idle watchdog / max runtime (seconds, `0` = unlimited) |
 | `LIGONG_MAX_TURNS` / `LIGONG_NO_EDIT_TURNS` | `240` / `160` | Max turns / zero-edit stop-loss turns (`0` = off) |
 | `LIGONG_MAX_RESULT_CHARS` | `16000` | Compact CLI stdout cap (disk `result.json` stays intact) |
+| `LIGONG_DIFF_MODE` / `LIGONG_COMPACT_DIFF_CHARS` | `auto` / `8000` | Stdout diff detail (`auto`/`stat`/`compact`/`full`) & char cap |
 | `LIGONG_DISABLE_HOOKS` / `LIGONG_QUIET` | `0` / `0` | Mute runtime hooks / silence live stderr progress |
 
 </details>

@@ -6,6 +6,15 @@
   "publisher": "qianxunslimg",
   "icon": "media/icon.png",
   "license": "MIT",
+  "homepage": "https://github.com/qianxunslimg/ligong-qoder-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/qianxunslimg/ligong-qoder-mcp/issues"
+  },
+  "qna": "marketplace",
+  "galleryBanner": {
+    "color": "#0d1117",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/qianxunslimg/ligong-qoder-mcp"
@@ -121,6 +130,16 @@
       {
         "command": "ligong.showStats",
         "title": "Ligong: Show Per-Model Telemetry",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.setupWizard",
+        "title": "Ligong: One-Click Setup Wizard",
+        "category": "Ligong"
+      },
+      {
+        "command": "ligong.runDoctor",
+        "title": "Ligong: Run Environment Diagnostics (ligong doctor)",
         "category": "Ligong"
       }
     ],

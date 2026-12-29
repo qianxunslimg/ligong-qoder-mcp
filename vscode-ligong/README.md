@@ -14,11 +14,11 @@ Zero-dependency status bar item and sidebar console for [`ligong-qoder-mcp`](htt
 - **Sidebar console**:
   - **Header & global switch**: shows `Ligong` · active model/effort + `已开启` / `已暂停` pill; one click toggles auto-delegation with instant state sync.
   - **Three-tier delegation policy slider**: `主模型优先 | 均衡协作 | 力工优先` (`heavy | balanced | eco`) with a live balance track and reference savings badge (`编码省 ~30–45%` / `~50–65%` / `~65–80%`). Switching updates the global state and syncs installed Brain rules, skills, and hooks.
-  - **Live event stream**: reads `events.jsonl` directly — per-turn `START` / thinking / tool chips(`Read(...)`, `Edit(...)`, `Bash(...)`) / `DONE` status, task selector, filters, and graceful stop that preserves written diffs.
-  - **Inline failure diagnostics**: failed and timed-out jobs show an inline error snippet in Recent Jobs; open the trace to inspect parsed qodercli JSON `errors[]`, `raw_stdout_tail`, `stderr`, and resume hints. No terminal archaeology required.
-  - **Deduplicated pending worktrees**: jobs sharing one worktree collapse into a single pending card labeled `· N 单共用`; cards auto-hide while that worktree still has an active task. Each card offers one-click **合并 / 清理**.
-  - **Per-model telemetry**: today / 7-day / 30-day / all-time task, turn, duration, and token KPIs, a 7-day bar chart, and an expandable per-model breakdown (share %, completion rate, tool calls, duration).
-  - **Zero-terminal direct ops**: merge, clean, stop, switch default worker model/effort, and open task traces from hover or console; qoder model catalog refreshes automatically once per day.
+  - **Inline live event stream**: clicking any active card or recent run expands its `events.jsonl` stream inline right beneath that row — per-turn thinking, tool chips (`Read(...)`, `Edit(...)`, `Bash(...)`), failure details, and graceful stop.
+  - **Clean slug titles & hover summary**: tasks display concise English slug labels with full Chinese/English summary details on hover.
+  - **Deduplicated pending worktrees**: jobs sharing one worktree collapse into a single card labeled `· N 单共用`; cards auto-hide while active. Each card offers one-click **Diff / 合并 / 清理**, plus a guarded **全部清理** action when 2+ pending branches are visible.
+  - **One-click setup & environment diagnostics**: built-in **一键配置** wizard (syncs Antigravity / Codex / Claude rules or copies the AI one-prompt installer when `ligong` CLI isn't installed yet) and **环境自检** (`ligong doctor`).
+  - **Per-model telemetry & fast incremental reads**: today / 7-day / 30-day / all-time KPIs, 7-day bar chart, per-model breakdown, and mtime-cached directory/ledger reads.
 
 ## Install
 
