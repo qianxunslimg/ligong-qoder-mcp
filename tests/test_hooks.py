@@ -772,6 +772,76 @@ class TestHooks(unittest.TestCase):
             self.assertIn("Context Rot Alert", msg_260)
             self.assertIn("~260k", msg_260)
 
+    def test_eco_reminder_splits_firm_edit_stop_from_calm_read_nudge(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            state_file = root / ".config" / "ligong" / "state.json"
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
+            env = {"LIGONG_STATE_FILE": str(state_file)}
+
+            t_edit = root / "eco_edit.jsonl"
+            _write_transcript(
+                t_edit,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Fix scripts"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                        ],
+                    },
+                ],
+            )
+            res_edit = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 2,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t_edit),
+                    "artifactDirectoryPath": str(root / "art_edit"),
+                },
+                home_dir=root,
+                env=env,
+            )
+            msg_edit = res_edit["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("STOP solo file editing", msg_edit)
+            self.assertNotIn("Reading a few key files", msg_edit)
+
+            t_read = root / "eco_read.jsonl"
+            _write_transcript(
+                t_read,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Check repo"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "read_file", "args": {"Path": f"/work/f{i}.py"}}
+                            for i in range(6)
+                        ],
+                    },
+                ],
+            )
+            res_read = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 2,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(t_read),
+                    "artifactDirectoryPath": str(root / "art_read"),
+                },
+                home_dir=root,
+                env=env,
+            )
+            msg_read = res_read["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("avoid blind handoffs", msg_read)
+            self.assertNotIn("STOP solo file editing", msg_read)
+
     def test_path_rule_disable_silences_hooks_for_matching_cwd_only(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

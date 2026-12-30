@@ -903,12 +903,19 @@ def handle_pre_invocation(
             "isolate it via `ligong run --read-only` or `ligong batch` so Brain context stays lean; ignore for routine direct work."
         )
     elif profile == "eco":
-        nudge_body = (
-            f"[Ligong Agent-Usage Reminder · eco] Detected {detail} on Brain in `eco` (Worker-First) mode. "
-            "Reading a few key files to build an exact spec is fine — avoid blind handoffs — but once you have the coordinates, "
-            "delegate bulk repo search, coding/tests, and long doc updates via ONE `ligong run` or `ligong batch` call "
-            "(pin exact paths/anchors and review the returned `verification`/diff)."
-        )
+        if crossed_edit:
+            nudge_body = (
+                f"[Ligong Agent-Usage Reminder · eco] STOP solo file editing — detected {detail} on Brain in `eco` (Worker-First) mode. "
+                "Package all remaining code, script, test, or doc edits into ONE `ligong run` or `ligong batch` call NOW "
+                "(pin exact file paths/anchors and review the returned `verification`/diff instead of continuing to edit directly)."
+            )
+        else:
+            nudge_body = (
+                f"[Ligong Agent-Usage Reminder · eco] Detected {detail} on Brain in `eco` (Worker-First) mode. "
+                "Reading a few key files to build an exact spec is fine — avoid blind handoffs — but once you have the coordinates, "
+                "delegate bulk repo search, coding/tests, and long doc updates via ONE `ligong run` or `ligong batch` call "
+                "(pin exact paths/anchors and review the returned `verification`/diff)."
+            )
     else:
         nudge_body = (
             f"[Ligong Agent-Usage Reminder · balanced] Detected {detail} executed directly on Brain without `ligong`. "
