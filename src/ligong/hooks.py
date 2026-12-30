@@ -40,7 +40,7 @@ _PROFILE_HOOK_CONFIG: dict[str, dict[str, int | bool]] = {
     # Pure Orchestrator (`eco`): remind early when Brain starts coding/exploring/writing long docs solo.
     "eco": {
         "nudge_edits": True,
-        "edit_threshold": 2,
+        "edit_threshold": 3,
         "explore_threshold": 6,
         "phase0_step_threshold": 36,
     },
@@ -75,10 +75,13 @@ _ALLOWED_SUBAGENT_TYPES = frozenset(
 _REMOTE_OR_EXTERNAL_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:ssh|sshpass|scp|rsync|curl|kubectl|helm|terraform|ansible)\b"
 )
-_LIGONG_CMD_RE = re.compile(r"(?:^|[\s/;&|(])ligong(?:-mcp)?(?:\s|$)")
 _LIGONG_EXEC_SUBCMD_RE = re.compile(
     r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s;|&]+)\s+)*"
     r"(?:[\w./~-]+/)?ligong\s+(?:run|batch|start|wait)\b"
+)
+_LIGONG_CLI_SUBCMD_RE = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*"
+    r"(?:uv\s+run\s+)?(?:\S*/)?ligong\s+\S+"
 )
 _LIGONG_SUMMARY_PREFIX_RE = re.compile(r"^\s*(?:[⚡🛠️🔍📊]\s*)?ligong\b", re.IGNORECASE)
 _SCOPE_START = "<!-- LIGONG_SCOPE_START -->"
@@ -171,6 +174,7 @@ _HEREDOC_OPEN_RE = re.compile(r"<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z0-9_]+)
 _LIGONG_MCP_EXEC_TOOLS = frozenset(
     {"dispatch_to_qoder", "run_qoder_batch", "start_qoder_task"}
 )
+_LIGONG_MCP_DELEGATION_TOOLS = _LIGONG_MCP_EXEC_TOOLS | {"wait_qoder_task"}
 
 
 def _strip_heredoc_bodies(cmd: str) -> str:
@@ -409,6 +413,8 @@ def _read_recent_turn_stats(transcript_path: Path, max_bytes: int = 786_432) -> 
                 step_explores += 1
             elif tname == "run_command":
                 cmd = str(args.get("CommandLine") or "").strip()
+                if _classify_ligong_shell_command(cmd) == "admin":
+                    continue
                 if cmd and not _REMOTE_OR_EXTERNAL_CMD_RE.search(cmd):
                     stats["explore_calls"] += 1
                     step_explores += 1
@@ -440,14 +446,40 @@ def _parse_tool_args(tc: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _is_ligong_mcp_delegation_tool(tool_name: str) -> bool:
+    return any(
+        tool_name == m or tool_name.endswith((f"_{m}", f"__{m}"))
+        for m in _LIGONG_MCP_DELEGATION_TOOLS
+    )
+
+
+def _classify_ligong_shell_command(cmd: str) -> str | None:
+    """Classify a shell command as `exec`, admin `ligong` CLI, or unrelated."""
+    exec_found = False
+    admin_found = False
+    for seg in re.split(r"(?:&&|\|\||;|\n)", _strip_heredoc_bodies(cmd)):
+        if _LIGONG_LAUNCH_SUBCMD_RE.match(seg) or _LIGONG_EXEC_SUBCMD_RE.match(seg):
+            exec_found = True
+            break
+        if _LIGONG_CLI_SUBCMD_RE.match(seg):
+            admin_found = True
+    if exec_found:
+        return "exec"
+    return "admin" if admin_found else None
+
+
 def _tool_call_uses_ligong(tc: dict[str, Any]) -> bool:
     tname = str(tc.get("name") or tc.get("tool_name") or "").strip().lower()
-    if "ligong" in tname or "qoder" in tname:
+    if _is_ligong_mcp_delegation_tool(tname):
         return True
+    args = _parse_tool_args(tc)
+    if tname in {"call_mcp_tool", "invoke_mcp_tool"}:
+        mcp_name = str(args.get("ToolName") or args.get("tool_name") or "").strip().lower()
+        if _is_ligong_mcp_delegation_tool(mcp_name):
+            return True
     if tname == "run_command":
-        args = _parse_tool_args(tc)
         cmd = str(args.get("CommandLine") or "")
-        if _LIGONG_CMD_RE.search(cmd):
+        if _classify_ligong_shell_command(cmd) == "exec":
             return True
     return False
 
@@ -905,9 +937,9 @@ def handle_pre_invocation(
     elif profile == "eco":
         if crossed_edit:
             nudge_body = (
-                f"[Ligong Agent-Usage Reminder · eco] STOP solo file editing — detected {detail} on Brain in `eco` (Worker-First) mode. "
-                "Package all remaining code, script, test, or doc edits into ONE `ligong run` or `ligong batch` call NOW "
-                "(pin exact file paths/anchors and review the returned `verification`/diff instead of continuing to edit directly)."
+                f"[Ligong Agent-Usage Reminder · eco] Detected {detail} on Brain in `eco` (Worker-First) mode. "
+                "If only a tiny final tweak remains you can finish it; otherwise package remaining code, script, test, or doc edits "
+                "into ONE `ligong run` or `ligong batch` call (pin exact file paths/anchors and review the returned `verification`/diff)."
             )
         else:
             nudge_body = (

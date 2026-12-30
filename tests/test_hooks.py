@@ -15,7 +15,11 @@ from ligong.config import (
     resolve_current_session_id,
     set_session_disabled,
 )
-from ligong.hooks import dispatch_hook_payload, is_excluded_workspace
+from ligong.hooks import (
+    _read_recent_turn_stats,
+    dispatch_hook_payload,
+    is_excluded_workspace,
+)
 
 
 def _write_transcript(path: Path, steps: list[dict]) -> None:
@@ -321,7 +325,7 @@ class TestHooks(unittest.TestCase):
             state_file.parent.mkdir(parents=True, exist_ok=True)
             env = {"LIGONG_STATE_FILE": str(state_file)}
 
-            # Transcript with 2 file edits: silent in heavy & balanced, nudges in eco
+            # Transcript with 2 file edits: below threshold in every profile (eco T=3)
             t_two = root / "two_edits.jsonl"
             _write_transcript(
                 t_two,
@@ -343,13 +347,49 @@ class TestHooks(unittest.TestCase):
                 "cwd": "/work",
                 "workspacePaths": ["/work"],
                 "transcriptPath": str(t_two),
+                "artifactDirectoryPath": str(root / "art_two"),
+            }
+            for profile in ("heavy", "balanced", "eco"):
+                state_file.write_text(
+                    json.dumps({"enabled": True, "profile": profile}), encoding="utf-8"
+                )
+                self.assertEqual(dispatch_hook_payload(payload_two, home_dir=root, env=env), {})
+
+            # Transcript with 3 file edits: nudges in eco (and balanced, T=3), silent in heavy
+            t_three = root / "three_edits.jsonl"
+            _write_transcript(
+                t_three,
+                [
+                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Update files"},
+                    {
+                        "source": "MODEL",
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/c.py"}},
+                        ],
+                    },
+                ],
+            )
+            payload_three = {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 1,
+                "cwd": "/work",
+                "workspacePaths": ["/work"],
+                "transcriptPath": str(t_three),
                 "artifactDirectoryPath": str(root / "art_eco"),
             }
+            state_file.write_text(json.dumps({"enabled": True, "profile": "heavy"}), encoding="utf-8")
+            self.assertEqual(dispatch_hook_payload(payload_three, home_dir=root, env=env), {})
+
             state_file.write_text(json.dumps({"enabled": True, "profile": "balanced"}), encoding="utf-8")
-            self.assertEqual(dispatch_hook_payload(payload_two, home_dir=root, env=env), {})
+            payload_three_balanced = dict(payload_three, artifactDirectoryPath=str(root / "art_bal"))
+            res_balanced = dispatch_hook_payload(payload_three_balanced, home_dir=root, env=env)
+            self.assertIn("injectSteps", res_balanced)
 
             state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
-            res_eco = dispatch_hook_payload(payload_two, home_dir=root, env=env)
+            res_eco = dispatch_hook_payload(payload_three, home_dir=root, env=env)
             self.assertIn("injectSteps", res_eco)
             self.assertIn("eco", res_eco["injectSteps"][0]["systemMessage"]["systemMessage"])
 
@@ -780,35 +820,55 @@ class TestHooks(unittest.TestCase):
             state_file.write_text(json.dumps({"enabled": True, "profile": "eco"}), encoding="utf-8")
             env = {"LIGONG_STATE_FILE": str(state_file)}
 
-            t_edit = root / "eco_edit.jsonl"
-            _write_transcript(
-                t_edit,
-                [
-                    {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Fix scripts"},
-                    {
-                        "source": "MODEL",
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": "/work/a.py"}},
-                            {"name": "edit_file", "args": {"Path": "/work/b.py"}},
-                        ],
-                    },
-                ],
+            def _edit_transcript(name: str, count: int) -> Path:
+                t = root / f"{name}.jsonl"
+                _write_transcript(
+                    t,
+                    [
+                        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Fix scripts"},
+                        {
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {"name": "edit_file", "args": {"Path": f"/work/{i}.py"}}
+                                for i in range(count)
+                            ],
+                        },
+                    ],
+                )
+                return t
+
+            # 2 tiny edits stay silent in eco mode (T=3 threshold)
+            res_edit2 = dispatch_hook_payload(
+                {
+                    "hookEventName": "PreInvocation",
+                    "invocationNum": 2,
+                    "cwd": "/work",
+                    "workspacePaths": ["/work"],
+                    "transcriptPath": str(_edit_transcript("eco_edit2", 2)),
+                    "artifactDirectoryPath": str(root / "art_edit2"),
+                },
+                home_dir=root,
+                env=env,
             )
+            self.assertEqual(res_edit2, {})
+
             res_edit = dispatch_hook_payload(
                 {
                     "hookEventName": "PreInvocation",
                     "invocationNum": 2,
                     "cwd": "/work",
                     "workspacePaths": ["/work"],
-                    "transcriptPath": str(t_edit),
+                    "transcriptPath": str(_edit_transcript("eco_edit3", 3)),
                     "artifactDirectoryPath": str(root / "art_edit"),
                 },
                 home_dir=root,
                 env=env,
             )
             msg_edit = res_edit["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn("STOP solo file editing", msg_edit)
+            self.assertIn("If only a tiny final tweak remains you can finish it", msg_edit)
+            self.assertIn("package remaining code, script, test, or doc edits", msg_edit)
+            self.assertNotIn("STOP solo file editing", msg_edit)
             self.assertNotIn("Reading a few key files", msg_edit)
 
             t_read = root / "eco_read.jsonl"
@@ -1005,6 +1065,78 @@ class TestHooks(unittest.TestCase):
                 "Ligong Agent-Usage Reminder",
                 nudged["injectSteps"][0]["systemMessage"]["systemMessage"],
             )
+
+    def test_ligong_usage_stats_only_count_delegation_invocations(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+
+            def _stats(name: str, tool_call: dict) -> dict:
+                t = root / f"{name}.jsonl"
+                _write_transcript(
+                    t,
+                    [
+                        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "Check"},
+                        {"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [tool_call]},
+                    ],
+                )
+                return _read_recent_turn_stats(t)
+
+            non_delegation_cmds = [
+                "ligong status",
+                "ligong clean q-123 --force",
+                "ligong merge",
+                "ligong review",
+                "ligong rules list",
+                "ligong session status",
+                "cd /work/ligong-qoder-mcp && git status",
+            ]
+            for idx, cmd in enumerate(non_delegation_cmds):
+                stats = _stats(
+                    f"non_delegation_{idx}",
+                    {"name": "run_command", "args": {"CommandLine": cmd}},
+                )
+                self.assertFalse(stats["ligong_used_in_turn"], cmd)
+                self.assertFalse(stats["ligong_used_recently"], cmd)
+
+            # Pure ligong admin commands must not inflate explore_calls either
+            for idx, cmd in enumerate(non_delegation_cmds[:6]):
+                stats = _stats(
+                    f"admin_explore_{idx}",
+                    {"name": "run_command", "args": {"CommandLine": cmd}},
+                )
+                self.assertEqual(stats["explore_calls"], 0, cmd)
+
+            delegation_cmds = [
+                'ligong run --cwd /work "do work"',
+                "ligong batch --cwd /work --tasks-file t.json",
+                'ligong start --cwd /work "do work"',
+                "ligong wait task-123",
+            ]
+            for idx, cmd in enumerate(delegation_cmds):
+                stats = _stats(
+                    f"delegation_{idx}",
+                    {"name": "run_command", "args": {"CommandLine": cmd}},
+                )
+                self.assertTrue(stats["ligong_used_in_turn"], cmd)
+                self.assertTrue(stats["ligong_used_recently"], cmd)
+                self.assertEqual(stats["explore_calls"], 0, cmd)
+
+            # MCP delegation tools (direct name or call_mcp_tool wrapper) count as ligong usage
+            for idx, (name, args) in enumerate(
+                [
+                    ("mcp_ligong_dispatch_to_qoder", {"cwd": "/work", "prompt": "x"}),
+                    (
+                        "call_mcp_tool",
+                        {"ToolName": "wait_qoder_task", "TaskId": "task-123"},
+                    ),
+                ]
+            ):
+                stats = _stats(
+                    f"mcp_delegation_{idx}",
+                    {"name": name, "args": args},
+                )
+                self.assertTrue(stats["ligong_used_in_turn"])
+                self.assertTrue(stats["ligong_used_recently"])
 
     def test_session_config_ttl_and_env_resolution(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -1233,6 +1365,7 @@ class TestHooks(unittest.TestCase):
                         "tool_calls": [
                             {"name": "edit_file", "args": {"Path": "/work/a.py"}},
                             {"name": "edit_file", "args": {"Path": "/work/b.py"}},
+                            {"name": "edit_file", "args": {"Path": "/work/c.py"}},
                         ],
                     },
                 ],
